@@ -442,6 +442,18 @@ testCI('ci : installation-complete = setup /S SANS /D= (le dossier par defaut es
   assert.match(b, /if \(\$setup\.ExitCode -ne 0 -or -not \(Test-Path \$appli\)\) \{\n\s+\$code = 1\n[^\n]*\n\s+\$resultats\['P-SETUP-EXE'\] = "echec : /);
 });
 
+testCI('ci : tauri ne part plus sur un simple envoi ; la marque [tauri], la marque [installation-complete] (qui en a besoin) ou la main (construire_tauri) le font partir', () => {
+  const w = workflow();
+  const sansCom = sans(job('tauri'), /^\s*#/);
+  const ligne = sansCom.split('\n').filter((l) => /^ {4}if:/.test(l));
+  assert.deepEqual(ligne, ["    if: ${{ contains(github.event.head_commit.message, '[tauri]') || contains(github.event.head_commit.message, '[installation-complete]') || inputs.construire_tauri }}"]);
+  assert.doesNotMatch(ligne[0], /event_name/, 'tauri part encore selon le seul evenement (un envoi)');
+  assert.match(job('installation-complete'), /^ {4}needs: \[paquets-linux, tauri\]$/m);
+  assert.match(job('installation-complete'), /contains\(github\.event\.head_commit\.message, '\[installation-complete\]'\)/);
+  assert.match(w, /^ {6}construire_tauri:\n {8}description: "[^"]*"\n {8}type: boolean\n {8}default: true\n/m);
+  for (const [nom, motif] of [['paquets-linux', /if: \$\{\{ github\.event_name == 'push' \|\| github\.event_name == 'workflow_dispatch' \}\}/], ['construire-exe', /if: \$\{\{ github\.event_name == 'push' \|\| github\.event_name == 'workflow_dispatch' \}\}/], ['installation-reelle', /if: \$\{\{ github\.event_name == 'push' \}\}/], ['repli-reseau', /if: \$\{\{ github\.event_name == 'push' \}\}/], ['ollama-nat', /if: \$\{\{ github\.event_name == 'push' \|\| inputs\.avec_ollama \}\}/]]) assert.match(job(nom), motif, `${nom} : sa condition a change`);
+});
+
 test("aide.js : la copie publique est reconnue a son REUSE.toml a la racine, et seulement la (le depot prive le garde dans ouvert/)", () => {
   const { execFileSync } = require('child_process');
   const voir = (racine) => execFileSync(process.execPath, ['-e', "process.stdout.write(String(require(process.argv[1]).COPIE_PUBLIQUE))", path.join(__dirname, 'aide.js')], { env: { ...process.env, FITRA_RACINE: racine } }).toString();

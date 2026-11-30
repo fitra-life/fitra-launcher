@@ -1,6 +1,7 @@
 # Builds the Fitra launcher for Windows (Tauri, NSIS setup) from this repository, checks the licenses of the Rust crates it is built
 # with, and signs it only on a version tag, and only if the code signing certificate is configured.
 # What it never does: publish. There is no release and no upload anywhere: the artifacts are checked and published by a person.
+# After the build, two jobs install the setup of the run on a Windows runner and read what the installation did (no secret there).
 # It has no pull request trigger at all: code proposed from a fork never runs here, and never sees a secret.
 # Secrets are read by ONE step only, the signature step, and only secrets named FITRA_SIGN_*.
 name: Build the Windows setup
@@ -264,3 +265,254 @@ jobs:
           path: exe
           if-no-files-found: error
           retention-days: 14
+
+  installation-complete:
+    # The whole installation, by the setup of this run, with the table of this version that the tauri job checked and embedded
+    # (the published table: nothing is fetched from anywhere else, no secret, no environment). The setup is run silently, with no
+    # destination given: the default folder of the setup is what is proven. Then the app without a window (--installer), which
+    # installs Fitra with its small model, and then the readings: a first answer of the local core, from Linux, by the way of the
+    # cockpit; the address Ollama listens on; the firewall rule; the disk at its peak against the threshold of the table; and the
+    # uninstall by the entry of Programs and Features. A sample is taken every 10 seconds for the disk and the memory.
+    # It runs only when the tauri job succeeded, so only when the table of the version is published.
+    name: The whole installation by the setup of this run (model included), a first answer, Ollama, firewall, disk at its peak, uninstall
+    needs: [tauri]
+    runs-on: windows-2025
+    timeout-minutes: 150
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: The setup of this run (artifact fitra-setup of the tauri job)
+        uses: actions/download-artifact@v4
+        with:
+          name: fitra-setup
+          path: fitra-setup
+      - name: Install with the model, get a first answer from Linux, read the disk and the memory
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:WSL_UTF8 = '1'
+          New-Item -ItemType Directory -Force -Path proofs-complete | Out-Null
+          $resultats = [ordered]@{}
+          $dossierFitra = Join-Path $env:LOCALAPPDATA 'Fitra'
+          $dossierAppli = Join-Path $env:LOCALAPPDATA 'Programs\Fitra'
+          $lecteur = (Split-Path -Qualifier $env:LOCALAPPDATA).TrimEnd(':')
+          $seuil = $null
+          $echantillons = Join-Path (Get-Location).Path 'proofs-complete\samples.csv'
+          $arret = Join-Path $env:RUNNER_TEMP 'stop-samples'
+          $sonde = Start-Job -ScriptBlock {
+            param($f, $arret, $lecteur)
+            'date,disk_free_bytes,memory_free_kb,ollama_kb,vmmem_kb,pagefile_mb' | Out-File -Encoding ascii $f
+            while (-not (Test-Path $arret)) {
+              $libre = (Get-PSDrive -Name $lecteur).Free
+              $os = Get-CimInstance Win32_OperatingSystem
+              $oll = [int64]((Get-Process -Name 'ollama*' -ErrorAction SilentlyContinue | Measure-Object WorkingSet64 -Sum).Sum / 1KB)
+              $vm = [int64]((Get-Process -Name 'vmmem*' -ErrorAction SilentlyContinue | Measure-Object WorkingSet64 -Sum).Sum / 1KB)
+              $ech = [int64](Get-CimInstance Win32_PageFileUsage -ErrorAction SilentlyContinue | Measure-Object -Property AllocatedBaseSize -Sum).Sum
+              ('{0},{1},{2},{3},{4},{5}' -f (Get-Date -Format o), $libre, $os.FreePhysicalMemory, $oll, $vm, $ech) | Out-File -Encoding ascii -Append $f
+              Start-Sleep -Seconds 10
+            }
+          } -ArgumentList $echantillons, $arret, $lecteur
+          Start-Sleep -Seconds 12
+          try {
+            $debut = Get-Date
+            $exe = @(Get-ChildItem fitra-setup -File | Where-Object { $_.Name -like 'Fitra-Setup-*.exe' })
+            if ($exe.Count -ne 1) { throw "one Fitra-Setup-*.exe expected in the artifact, found: $($exe.Count)" }
+            $setup = Start-Process -FilePath $exe[0].FullName -ArgumentList '/S' -Wait -PassThru
+            $appli = Join-Path $dossierAppli 'fitra-logiciel.exe'
+            $mauvais = Join-Path $dossierFitra 'fitra-logiciel.exe'
+            if (Test-Path $mauvais) { throw "the app was put in the data folder: $mauvais" }
+            if ($setup.ExitCode -ne 0 -or -not (Test-Path $appli)) {
+              $code = 1
+              if ($setup.ExitCode -ne 0) { $code = [int]$setup.ExitCode }
+              $resultats['SETUP-EXE'] = "fail: the setup returns $($setup.ExitCode), the app is present: $(Test-Path $appli)"
+            } else {
+              $resultats['SETUP-EXE'] = "ok: the setup put the app in $appli"
+              $table = Get-Content (Join-Path $dossierAppli 'windows\sources.json') -Raw | ConvertFrom-Json
+              $seuil = [double]$table.exigences.disque_libre_go
+              $argsPs1 = @('--installer', '--', '-Coeur', 'local', '-Reseau', 'nat')
+              $p = Start-Process -FilePath $appli -ArgumentList $argsPs1 -Wait -PassThru
+              $code = [int]$p.ExitCode
+            }
+            $duree = [math]::Round(((Get-Date) - $debut).TotalMinutes, 1)
+            Copy-Item (Join-Path $dossierFitra 'journal.log') proofs-complete\journal.log -ErrorAction SilentlyContinue
+            Copy-Item (Join-Path $dossierFitra 'installation.json') proofs-complete\installation.json -ErrorAction SilentlyContinue
+            if ($code -eq 0) { $resultats['INSTALL-COMPLETE'] = "ok ($duree min, model included)" }
+            elseif (@(10, 20) -contains $code) { $resultats['INSTALL-COMPLETE'] = "not proven: code $code (restart or virtualization: this runner cannot do it)" }
+            else { $resultats['INSTALL-COMPLETE'] = "fail: code $code after $duree min" }
+            if ($code -eq 0) {
+              $portOllama = [int](Get-Content (Join-Path $dossierFitra 'installation.json') -Raw | ConvertFrom-Json).ports.ollama
+              $ipVeth = [string](Get-NetIPAddress -AddressFamily IPv4 -InterfaceAlias 'vEthernet (WSL*)' -ErrorAction SilentlyContinue | Select-Object -First 1).IPAddress
+              $ecoute = @(Get-NetTCPConnection -State Listen -LocalPort $portOllama -ErrorAction SilentlyContinue | ForEach-Object { [string]$_.LocalAddress })
+              if (-not $ipVeth -or $ecoute.Count -eq 0) { $resultats['OLLAMA-LISTEN'] = "fail: no address of WSL ($ipVeth) or Ollama does not listen ($($ecoute -join ', '))" }
+              elseif ($ecoute -contains '0.0.0.0' -or $ecoute -contains '::') { $resultats['OLLAMA-LISTEN'] = "fail: Ollama listens on ALL addresses ($($ecoute -join ', '))" }
+              elseif ($ecoute -notcontains $ipVeth) { $resultats['OLLAMA-LISTEN'] = "fail: Ollama does not listen on the address of WSL $ipVeth ($($ecoute -join ', '))" }
+              else { $resultats['OLLAMA-LISTEN'] = "ok: Ollama listens only on $ipVeth (vEthernet of WSL), port $portOllama" }
+              $regle = Get-NetFirewallRule -DisplayName 'Fitra - Ollama depuis WSL' -ErrorAction SilentlyContinue
+              $filtreIf = $regle | Get-NetFirewallInterfaceFilter
+              $filtreAdr = $regle | Get-NetFirewallAddressFilter
+              if (-not $regle) { $resultats['FIREWALL'] = 'fail: the firewall rule is missing' }
+              elseif ($filtreIf.InterfaceAlias -notlike 'vEthernet (WSL*)' -or $filtreAdr.RemoteAddress -notcontains 'LocalSubnet') { $resultats['FIREWALL'] = "fail: the rule holds for $($filtreIf.InterfaceAlias) and $($filtreAdr.RemoteAddress -join ', ')" }
+              else { $resultats['FIREWALL'] = "ok: only the interface $($filtreIf.InterfaceAlias), subnet $($filtreAdr.RemoteAddress -join ', ')" }
+              $py = @'
+          import json, os, sys, time
+          sys.path.insert(0, os.getcwd())
+          from plateforme import service_petit_coeur as s
+          t = time.time()
+          try:
+              r = s.demander([{"role": "user", "content": "Dis bonjour en une phrase courte, en francais."}], delai_s=1200)
+              print(json.dumps({"ok": bool(r.strip()), "reponse": r, "secondes": round(time.time() - t, 1)}, ensure_ascii=False))
+          except Exception as e:
+              print(json.dumps({"ok": False, "erreur": str(e)[:300], "secondes": round(time.time() - t, 1)}, ensure_ascii=False))
+          '@
+              $fichierPy = Join-Path $env:RUNNER_TEMP 'first-answer.py'
+              [IO.File]::WriteAllText($fichierPy, (($py -split "`r?`n") -join "`n") + "`n", (New-Object System.Text.UTF8Encoding($false)))
+              $pyLinux = ((& wsl.exe -d Fitra -u root --exec wslpath -a $fichierPy) -join '').Trim()
+              $portCockpit = [string](Get-Content (Join-Path $dossierFitra 'installation.json') -Raw | ConvertFrom-Json).ports.cockpit
+              $sortiePy = (& wsl.exe -d Fitra -u fitra --cd ~ --exec bash -lc ('cd ~/Desktop/anamnese && COCKPIT_PORT=' + $portCockpit + ' JARVIS_DIR=$HOME/AIOS/jarvis .venv/bin/python ' + $pyLinux)) -join "`n"
+              $sortiePy | Out-File -Encoding utf8 proofs-complete\first-answer.json
+              $rep = $null
+              try { $rep = ($sortiePy -split "`n" | Where-Object { $_.Trim().StartsWith('{') } | Select-Object -Last 1) | ConvertFrom-Json } catch { }
+              if ($rep -and $rep.ok) { $txt = "ok ($($rep.secondes) s): " + [string]$rep.reponse; if ($txt.Length -gt 300) { $txt = $txt.Substring(0, 300) }; $resultats['FIRST-ANSWER'] = $txt }
+              else { $resultats['FIRST-ANSWER'] = "fail: no answer of the local core by the cockpit ($sortiePy)" }
+              try { (& wsl.exe -d Fitra -u fitra --cd ~ --exec bash -lc 'journalctl --user -u naissance-cockpit.service --no-pager -n 80') -join "`n" | Out-File -Encoding utf8 proofs-complete\cockpit.log } catch { }
+            } else { $resultats['FIRST-ANSWER'] = 'not proven: no installation' }
+          } finally {
+            New-Item -ItemType File -Force -Path $arret | Out-Null
+            Wait-Job $sonde -Timeout 60 | Out-Null
+            Remove-Job $sonde -Force -ErrorAction SilentlyContinue
+          }
+          $e = @(Import-Csv $echantillons)
+          $libres = @($e | ForEach-Object { [double]$_.disk_free_bytes })
+          $picGo = [math]::Round(($libres[0] - ($libres | Measure-Object -Minimum).Minimum) / 1GB, 2)
+          $memoireTotaleGo = [math]::Round((Get-CimInstance Win32_ComputerSystem).TotalPhysicalMemory / 1GB, 1)
+          $memLibreMinGo = [math]::Round((($e | ForEach-Object { [double]$_.memory_free_kb }) | Measure-Object -Minimum).Minimum / 1MB, 2)
+          $ollamaMaxGo = [math]::Round((($e | ForEach-Object { [double]$_.ollama_kb }) | Measure-Object -Maximum).Maximum / 1MB, 2)
+          $vmmemMaxGo = [math]::Round((($e | ForEach-Object { [double]$_.vmmem_kb }) | Measure-Object -Maximum).Maximum / 1MB, 2)
+          $fitraGo = [math]::Round(((Get-ChildItem $dossierFitra -Recurse -Force -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum) / 1GB, 2)
+          $mesure = [ordered]@{ samples = $e.Count; disk_peak_gb = $picGo; table_threshold_gb = $seuil; fitra_folder_at_the_end_gb = $fitraGo; memory_total_gb = $memoireTotaleGo; memory_free_min_gb = $memLibreMinGo; ollama_max_gb = $ollamaMaxGo; vmmem_max_gb = $vmmemMaxGo }
+          $mesure | ConvertTo-Json | Out-File -Encoding utf8 proofs-complete\measure.json
+          if ($null -eq $seuil) { $resultats['DISK-PEAK'] = 'not proven: no installed table, no threshold' }
+          elseif ($e.Count -lt 3) { $resultats['DISK-PEAK'] = "fail: too few samples ($($e.Count))" }
+          elseif ($picGo -le $seuil) { $resultats['DISK-PEAK'] = "ok: peak $picGo GB for a threshold of $seuil GB" }
+          else { $resultats['DISK-PEAK'] = "fail: peak $picGo GB, above the threshold of the table ($seuil GB): the threshold is to be raised" }
+          $resultats['MEMORY-PEAK'] = "information: $memoireTotaleGo GB in all, $memLibreMinGo GB free at the lowest, Ollama $ollamaMaxGo GB, WSL $vmmemMaxGo GB"
+          $resultats | ConvertTo-Json | Out-File -Encoding utf8 proofs-complete\results.json
+          $resultats.GetEnumerator() | ForEach-Object { Write-Host ($_.Key + ': ' + $_.Value) }
+          if (@($resultats.Values | Where-Object { $_ -like 'fail*' }).Count -gt 0) { exit 1 }
+      - name: What Windows says about every installed binary (the app, the uninstaller, the dlls)
+        if: always()
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force -Path proofs-complete | Out-Null
+          $exe = @(Get-ChildItem fitra-setup -File | Where-Object { $_.Name -like 'Fitra-Setup-*.exe' })
+          $signe = ($exe.Count -eq 1) -and ((Get-AuthenticodeSignature $exe[0].FullName).Status -eq 'Valid')
+          $dir = Join-Path $env:LOCALAPPDATA 'Programs\Fitra'
+          if (-not (Test-Path (Join-Path $dir 'fitra-logiciel.exe'))) { 'not proven: the setup did not install the app' | Out-File -Encoding utf8 proofs-complete\signatures.txt; exit 0 }
+          $lignes = @(Get-ChildItem $dir -Recurse -File -Include *.exe, *.dll | ForEach-Object { $_.FullName.Substring($dir.Length) + ' : ' + (Get-AuthenticodeSignature $_.FullName).Status })
+          $lignes | Out-File -Encoding utf8 proofs-complete\signatures.txt
+          $lignes | ForEach-Object { Write-Host $_ }
+          if ($signe -and @($lignes | Where-Object { $_ -notmatch ': Valid$' }).Count -gt 0) { Write-Host 'fail: an installed binary is not signed although the setup is'; exit 1 }
+          if (-not $signe) { Write-Host 'information: the setup is not signed, so no installed binary is expected to be' }
+      - name: Uninstall by the entry of Programs and Features (uninstall.exe /S) and check that everything is removed
+        if: always()
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:WSL_UTF8 = '1'
+          New-Item -ItemType Directory -Force -Path proofs-complete | Out-Null
+          $dir = Join-Path $env:LOCALAPPDATA 'Programs\Fitra'
+          $cle = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Fitra'
+          $r = [ordered]@{}
+          if (-not (Test-Path $cle)) { $r['UNINSTALL-EXE'] = 'not proven: the setup installed nothing (no uninstall entry)' }
+          else {
+            $us = [string](Get-ItemProperty $cle).UninstallString
+            if ($us -ne ('"' + $dir + '\uninstall.exe"')) { $r['UNINSTALL-EXE'] = "fail: the uninstall entry says: $us" }
+            else {
+              $env:FITRA_DESINSTALL_SANS_EXPORT = '1'
+              $p = Start-Process -FilePath (Join-Path $dir 'uninstall.exe') -ArgumentList @('/S', "_?=$dir") -Wait -PassThru
+              $reste = @()
+              if (Test-Path (Join-Path $dir 'fitra-logiciel.exe')) { $reste += 'the app is still there' }
+              if (Test-Path (Join-Path $dir 'windows')) { $reste += 'the scripts of the app are still there' }
+              if (Test-Path $cle) { $reste += 'the uninstall entry is still there' }
+              if ((Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce' -ErrorAction SilentlyContinue).'Fitra - appli') { $reste += 'the RunOnce value of the app remains' }
+              if (Test-Path (Join-Path $env:LOCALAPPDATA 'Fitra')) { $reste += 'the Fitra folder of the user is still there' }
+              if (@((& wsl.exe -l -q) -split "`r?`n" | ForEach-Object { $_.Trim([char]0).Trim() } | Where-Object { $_ -eq 'Fitra' }).Count -gt 0) { $reste += 'the Fitra distribution still exists' }
+              if (Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -like 'Fitra*' }) { $reste += 'a Fitra scheduled task remains' }
+              if ($p.ExitCode -ne 0) { $reste += "exit code $($p.ExitCode)" }
+              if ($reste.Count -eq 0) { $r['UNINSTALL-EXE'] = 'ok: uninstall.exe /S removed the app, its entry, the Fitra folder, the distribution and the tasks' } else { $r['UNINSTALL-EXE'] = 'fail: ' + ($reste -join ' ; ') }
+            }
+          }
+          $r | ConvertTo-Json | Out-File -Encoding utf8 proofs-complete\uninstall.json
+          $r.GetEnumerator() | ForEach-Object { Write-Host ($_.Key + ': ' + $_.Value) }
+          if (@($r.Values | Where-Object { $_ -like 'fail*' }).Count -gt 0) { exit 1 }
+      - name: Keep the proofs (answer, logs, samples)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: proofs-complete
+          path: proofs-complete
+          if-no-files-found: ignore
+
+  repli-reseau:
+    # The fall back of the network, in a job of its own. The mirrored network is asked for explicitly (the automatic choice always takes
+    # NAT). On this runner it fails: the installation must go back to NAT and say so in its log, and the host must still reach the
+    # Internet after the attempt. The setup of this run installs the scripts; the installer is then run from there, with the table of
+    # this version, without the model (a flag meant for tests, which the installer accepts only when this job asks for it), and the real packages. This job may lose its network
+    # without taking the outcome of the others with it.
+    name: The mirrored network asked for, its failure, the fall back to NAT, and the network of the host before and after
+    needs: [tauri]
+    runs-on: windows-2025
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      FITRA_ESSAI_SANS_MODELE: "1"
+    steps:
+      - name: The setup of this run (artifact fitra-setup of the tauri job)
+        uses: actions/download-artifact@v4
+        with:
+          name: fitra-setup
+          path: fitra-setup
+      - name: The mirrored network, the fall back, and the network of the host
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:WSL_UTF8 = '1'
+          New-Item -ItemType Directory -Force -Path proofs-repli | Out-Null
+          $resultats = [ordered]@{}
+          $dossierFitra = Join-Path $env:LOCALAPPDATA 'Fitra'
+          $dossierAppli = Join-Path $env:LOCALAPPDATA 'Programs\Fitra'
+          function Hote-Joint-Internet() { return [bool](Test-NetConnection -ComputerName github.com -Port 443 -InformationLevel Quiet -WarningAction SilentlyContinue) }
+          $exe = @(Get-ChildItem fitra-setup -File | Where-Object { $_.Name -like 'Fitra-Setup-*.exe' })
+          if ($exe.Count -ne 1) { throw "one Fitra-Setup-*.exe expected in the artifact, found: $($exe.Count)" }
+          $setup = Start-Process -FilePath $exe[0].FullName -ArgumentList '/S' -Wait -PassThru
+          $installateur = Join-Path $dossierAppli 'windows\installer-fitra.ps1'
+          if ($setup.ExitCode -ne 0 -or -not (Test-Path $installateur)) { throw "the setup returns $($setup.ExitCode), the installer is present: $(Test-Path $installateur)" }
+          $hoteAvant = Hote-Joint-Internet
+          & powershell.exe -NoProfile -ExecutionPolicy Bypass -File $installateur -Coeur local -SansModele -Reseau miroir | Out-Host
+          $code = [int]$LASTEXITCODE
+          $hoteApres = Hote-Joint-Internet
+          Copy-Item (Join-Path $dossierFitra 'journal.log') proofs-repli\journal.log -ErrorAction SilentlyContinue
+          Copy-Item (Join-Path $env:USERPROFILE '.wslconfig') proofs-repli\wslconfig.txt -ErrorAction SilentlyContinue
+          $journal = ''
+          if (Test-Path (Join-Path $dossierFitra 'journal.log')) { $journal = Get-Content (Join-Path $dossierFitra 'journal.log') -Raw }
+          if ($code -eq 0) { $resultats['INSTALL-MIRROR'] = 'ok' } else { $resultats['INSTALL-MIRROR'] = "fail: code $code" }
+          if ($journal -match 'je repasse en NAT' -and $journal -match 'Le reseau de WSL est en NAT : la distribution a le reseau') { $resultats['FALLBACK'] = 'ok: the mirrored network failed, the installation went back to NAT and said so' }
+          elseif ($journal -notmatch 'je repasse en NAT') { $resultats['FALLBACK'] = 'fail: no line of the fall back in the log (if the mirrored network worked on this runner, it is not a breakdown, but it is not a proof of the fall back)' }
+          else { $resultats['FALLBACK'] = 'fail: the fall back began, but the distribution did not get its network back' }
+          if ($hoteAvant -and $hoteApres) { $resultats['HOST-NETWORK'] = 'ok: the host reaches the Internet before and after the attempt of the mirrored network' }
+          elseif ($hoteAvant -and -not $hoteApres) { $resultats['HOST-NETWORK'] = 'fail: the attempt of the mirrored network CUT the network of the host' }
+          else { $resultats['HOST-NETWORK'] = 'not proven: the host did not reach the Internet before the attempt' }
+          $resultats | ConvertTo-Json | Out-File -Encoding utf8 proofs-repli\results.json
+          $resultats.GetEnumerator() | ForEach-Object { Write-Host ($_.Key + ': ' + $_.Value) }
+          if (@($resultats.Values | Where-Object { $_ -like 'fail*' }).Count -gt 0) { exit 1 }
+      - name: Keep the proofs of the fall back
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: proofs-repli
+          path: proofs-repli
+          if-no-files-found: ignore

@@ -41,8 +41,8 @@ testCI("le job tauri construit la Release avec les deux clés de mise à jour de
   assert.equal(s.cle_publique.join(','), 'RWTlkfxs2FjAgjcJUfHW7pp8AMEwV9b3hcP4EffWInfABuI0o4aCNpM5,RWTGA/BcUuNdetmHG6WYPXIJScE7/mYBmFxkMJDLmMF6i1XVjiTAINyo');
 });
 
-testCI("la construction part aussi sur un push (sans entrees) ; le job NAT aussi (la sécurité d'Ollama se prouve à chaque envoi)", () => {
-  assert.match(job('tauri'), /^ {4}if: \$\{\{ github\.event_name == 'push' \|\| inputs\.construire_tauri \}\}$/m);
+testCI("la construction ne part plus à chaque envoi (la CI publique construit le même setup, gratuitement) ; le job NAT, lui, part à chaque envoi (la sécurité d'Ollama se prouve à chaque envoi)", () => {
+  assert.match(job('tauri'), /^ {4}if: \$\{\{ contains\(github\.event\.head_commit\.message, '\[tauri\]'\) \|\| contains\(github\.event\.head_commit\.message, '\[installation-complete\]'\) \|\| inputs\.construire_tauri \}\}$/m);
   assert.match(job('ollama-nat'), /^ {4}if: \$\{\{ github\.event_name == 'push' \|\| inputs\.avec_ollama \}\}$/m);
 });
 
