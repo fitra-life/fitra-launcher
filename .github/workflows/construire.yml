@@ -60,7 +60,7 @@ jobs:
       - name: cargo-deny and cargo-about at fixed versions (built from crates.io with their own Cargo.lock)
         run: |
           cargo install --locked cargo-deny --version "$CARGO_DENY_VERSION"
-          cargo install --locked cargo-about --version "$CARGO_ABOUT_VERSION"
+          cargo install --locked cargo-about --version "$CARGO_ABOUT_VERSION" --features cli
           cargo deny --version
           cargo about --version
       - name: The license of this crate (Apache-2.0, as LICENSE and REUSE.toml say), stated in Cargo.toml for this job if it is not yet

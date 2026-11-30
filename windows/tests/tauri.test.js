@@ -22,7 +22,7 @@ testCI("le job tauri construit l'appli ET son setup (CLI de Tauri, NSIS) pour x8
   const t = job('tauri');
   assert.match(t, /runs-on:\s*windows-2025/);
   assert.match(t, /npx --yes @tauri-apps\/cli@2\.12\.6 build --bundles nsis --target x86_64-pc-windows-msvc \$conf -- --locked 2>&1 \| tee preuves-tauri\/construction\.log/);
-  assert.match(t, /cargo test --locked --target x86_64-pc-windows-msvc --manifest-path src-tauri\/Cargo\.toml 2>&1 \| tee preuves-tauri\/tests-rust\.log/);
+  assert.match(t, /cargo test --locked --lib --target x86_64-pc-windows-msvc --manifest-path src-tauri\/Cargo\.toml 2>&1 \| tee preuves-tauri\/tests-rust\.log/);
   assert.doesNotMatch(t, /continue-on-error/, 'un echec de construction doit se voir');
   assert.match(t, /shell: bash/, 'bash (-eo pipefail) : un echec de cargo n est pas cache par tee, et sa sortie d erreur ne devient pas une exception PowerShell');
   assert.match(t, /\$statut = \(Get-AuthenticodeSignature \$sortie\)\.Status/, 'ce que Windows dit de la signature du setup est garde');

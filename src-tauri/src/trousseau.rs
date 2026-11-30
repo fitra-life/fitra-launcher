@@ -18,7 +18,7 @@
 //! trousseau verrouille ; macOS affichait l'ancien nom « login » sous le nom « session », et son mot de passe est aleatoire). Donc :
 //!  - CHAQUE commande sur le trousseau de la maison porte son CHEMIN explicite (jamais « le trousseau par defaut ») ; les seules commandes
 //!    sans ce chemin sont la lecture, l'ecriture et le retrait de l'element « Fitra » chez la personne ;
-//!  - JAMAIS `default-keychain` ni `list-keychains` pour la maison (essai reel du tour 8, compte essaifitra) : sur le vrai macOS, le
+//!  - JAMAIS `default-keychain` ni `list-keychains` pour la maison (essai reel sur un compte d'essai) : sur le vrai macOS, le
 //!    trousseau par defaut et la liste sont des PREFERENCES du VRAI compte (cfprefsd), pas du HOME de la maison ; sous HOME = maison,
 //!    « -s » ne fait rien et la relecture dit « A default keychain could not be found ». La maison n'a donc jamais de trousseau par
 //!    defaut : le cockpit recoit le CHEMIN (JARVIS_TROUSSEAU, pose par cockpit::demarrer quand le trousseau est pret) et le donne a
