@@ -1,0 +1,35 @@
+Fitra launcher
+Copyright 2026 the Fitra authors (the owner of the project is named on
+https://fitra.life/licence/)
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE),
+except for the files listed below under "Not covered by the Apache License".
+
+Trademarks
+"Fitra" and the Fitra logo are trademarks of the owner of the Fitra project.
+The Apache License does not grant permission to use them (section 6).
+See TRADEMARKS.md.
+
+What this launcher installs
+This launcher downloads, checks and starts other Fitra components. They are
+not part of this repository and are not licensed under the Apache License.
+They are published under the Licence Fitra (https://fitra.life/licence/),
+which forbids selling them.
+
+Not covered by the Apache License
+- ui/charte.json: the text of the Fitra charter.
+  Copyright 2026 the Fitra authors. Licensed under the Creative Commons
+  Attribution-NoDerivatives 4.0 International licence (CC BY-ND 4.0):
+  you may share it unchanged; you may not distribute a modified version.
+- src-tauri/icons/: the Fitra logo and app icons.
+  Copyright 2026 the Fitra authors. All rights reserved.
+  Modified versions must use their own icons. See TRADEMARKS.md.
+
+Third-party software
+This product includes software developed by third parties, among them the
+Tauri framework (Copyright 2019-2024 Tauri Programme within The Commons
+Conservancy; Apache License 2.0 or MIT License). The file
+src-tauri/windows/installer.nsi is a modified copy of the NSIS installer
+template of tauri-bundler. The installer is built with NSIS (zlib/libpng
+licence). The licences and copyright notices of all third-party components
+are in THIRD-PARTY-LICENSES.

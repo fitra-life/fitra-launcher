@@ -1,0 +1,12 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "outils",
+  "description": "Pages locales de l'appli (examen, micro, mise a jour, installateur). Le cockpit distant n'a AUCUN acces aux commandes.",
+  "windows": [
+    "outils-*",
+    "installateur"
+  ],
+  "permissions": [
+    "core:default"
+  ]
+}

@@ -1,0 +1,24 @@
+# cargo-about configuration: THIRD-PARTY-LICENSES for the Windows launcher.
+#   cargo about generate --locked --fail --manifest-path src-tauri/Cargo.toml --config about.toml --output-file THIRD-PARTY-LICENSES about.hbs
+# The accepted licenses are the allow list of deny.toml, in order of preference: for "MIT OR Apache-2.0", Apache-2.0 is used.
+accepted = [
+    "Apache-2.0", # the license of this repository, preferred when a crate offers a choice
+    "MIT", # permissive
+    "Apache-2.0 WITH LLVM-exception", # Apache-2.0 with fewer duties for compiled code
+    "BSD-2-Clause", # permissive
+    "BSD-3-Clause", # permissive
+    "ISC", # permissive
+    "Zlib", # permissive
+    "Unicode-3.0", # Unicode data
+    "MPL-2.0", # file-level copyleft
+    "CC0-1.0", # public domain dedication
+    "Unlicense", # public domain dedication
+    "0BSD", # permissive
+    "BSL-1.0", # permissive
+]
+# only the crates that are really built for the Windows setup
+targets = ["x86_64-pc-windows-msvc"]
+# build dependencies are listed too (they shape the binary); dev dependencies are not shipped
+ignore-build-dependencies = false
+ignore-dev-dependencies = true
+ignore-transitive-dependencies = false

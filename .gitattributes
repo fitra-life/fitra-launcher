@@ -1,0 +1,13 @@
+# Les scripts lus par bash dans la distribution Linux de Windows : toujours des fins de ligne LF (un CRLF ferait echouer bash).
+*.sh text eol=lf
+*.cmd -text
+# La table publiee (comparee a l'octet) et les fichiers embarques tels quels dans le ZIP et l'exe : aucune conversion de fin de ligne
+# (le runner Windows a core.autocrlf=true : sans cela, la table y prend des CRLF et sa somme change).
+.github/ci/sources-publiees-*.json -text
+windows/*.ps1 -text
+windows/*.json -text
+# L'installateur .exe de l'appli Tauri : le crochet et le modele NSIS (le modele est compare a l'octet a celui de l'amont)
+# et la config que Tauri ne fusionne que pour Windows, sans conversion de fin de ligne.
+src-tauri/windows/*.nsh -text
+src-tauri/windows/*.nsi -text
+src-tauri/tauri.windows.conf.json -text

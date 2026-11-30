@@ -1,0 +1,30 @@
+<!doctype html><html lang="fr"><meta charset="utf-8"><title>Test du micro</title>
+<link rel="stylesheet" href="style.css">
+<h1>Test du micro</h1>
+<p>Cette page demande l'accès au micro et dit si la fenêtre l'a obtenu.</p>
+<button id="b">Demander le micro</button>
+<pre id="r">—</pre>
+<script>
+const out = document.getElementById('r');
+const info = () => 'origine : ' + location.origin + '\ncontexte sécurisé : ' + window.isSecureContext + '\nnavigator.mediaDevices : ' + (!!navigator.mediaDevices);
+function rapporter(texte) {
+  const p = new URLSearchParams(location.search);
+  if (p.get('auto')) fetch('http://127.0.0.1:4871/rapport?x=' + encodeURIComponent(texte.replace(/\n/g, ' | ')), { mode: 'no-cors' }).catch(() => {});
+}
+async function demander() {
+  out.textContent = info() + '\nDemande en cours…'; rapporter('demande ' + info());
+  try {
+    const s = await navigator.mediaDevices.getUserMedia({ audio: true });
+    const t = s.getAudioTracks()[0];
+    const txt = info() + '\nRÉSULTAT : ACCORDÉ\npiste : ' + t.label + ' (' + t.readyState + ')';
+    s.getTracks().forEach(x => x.stop());
+    out.textContent = txt; document.title = 'micro:accorde'; rapporter(txt);
+  } catch (e) {
+    const txt = info() + '\nRÉSULTAT : REFUSÉ ou impossible\n' + e.name + ' : ' + e.message;
+    out.textContent = txt; document.title = 'micro:' + e.name; rapporter(txt);
+  }
+}
+document.getElementById('b').onclick = demander;
+out.textContent = info();
+if (new URLSearchParams(location.search).get('auto')) demander();
+</script></html>

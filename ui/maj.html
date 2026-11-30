@@ -1,0 +1,13 @@
+<!doctype html><html lang="fr"><meta charset="utf-8"><title>Mise à jour</title>
+<link rel="stylesheet" href="style.css">
+<h1>Mise à jour (essai sur un serveur local)</h1>
+<p>Cette version ne parle qu'à 127.0.0.1 et n'installe rien.</p>
+<button id="b">Chercher une mise à jour</button>
+<div class="carte" id="r">—</div>
+<script>
+document.getElementById('b').onclick = async () => {
+  const r = document.getElementById('r'); r.textContent = '…';
+  try { const x = await window.__TAURI__.core.invoke('maj_chercher'); r.textContent = x.texte + (x.erreur ? ' (' + x.erreur + ')' : ''); r.className = 'carte ' + (x.ok ? 'ok' : 'ko'); }
+  catch (e) { r.textContent = String(e); r.className = 'carte ko'; }
+};
+</script></html>

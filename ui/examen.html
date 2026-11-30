@@ -1,0 +1,27 @@
+<!doctype html><html lang="fr"><meta charset="utf-8"><title>Examen de la machine</title>
+<link rel="stylesheet" href="style.css">
+<h1>Examen de la machine</h1>
+<p>Je regarde si ta machine est assez forte. Rien n'est téléchargé.</p>
+<div id="etat">Mesure en cours…</div>
+<div id="verdict"></div>
+<pre id="brut" hidden></pre>
+<script>
+(async () => {
+  try {
+    const r = await window.__TAURI__.core.invoke('examen_lancer');
+    const v = r.verdict;
+    document.getElementById('etat').textContent = 'Mesuré en ' + r.duree_ms + ' ms.';
+    const d = document.getElementById('verdict');
+    d.className = 'carte';
+    d.dataset.issue = v.issue;
+    d.innerHTML = '<h1></h1><p></p><div></div>';
+    d.querySelector('h1').textContent = v.titre;
+    d.querySelector('p').textContent = v.texte;
+    v.boutons.forEach((b, i) => { const x = document.createElement('button'); x.textContent = b; if (i) x.className = 'secondaire'; d.lastChild.appendChild(x); });
+    const m = r.examen.machine;
+    const brut = document.getElementById('brut'); brut.hidden = false;
+    brut.textContent = 'Machine : ' + (m.puce || '?') + ' · ' + Math.round(m.memoire_totale_go * 10) / 10 + ' Go de mémoire · disque libre ' + Math.round(r.disque_libre_go) + ' Go\nCandidats : ' + (r.examen.candidats.map(c => c.modele + ' (num_ctx ' + c.numCtx + ')').join(', ') || 'aucun');
+    document.title = 'verdict:' + v.issue;
+  } catch (e) { document.getElementById('etat').textContent = 'Erreur : ' + e; document.getElementById('etat').className = 'ko'; }
+})();
+</script></html>

@@ -1,0 +1,194 @@
+{
+  "version": 1,
+  "plateforme": "windows-x64",
+  "profil": "cousin-pc",
+  "version_code": "A_REMPLIR",
+  "cle_publique": ["RWTlkfxs2FjAgjcJUfHW7pp8AMEwV9b3hcP4EffWInfABuI0o4aCNpM5", "RWTGA/BcUuNdetmHG6WYPXIJScE7/mYBmFxkMJDLmMF6i1XVjiTAINyo"],
+  "venvs": [".venv", "jarvis/.venv", "jarvis/.venv-video"],
+  "notes": [
+    "Modele de la table de MAC-1 (plan-mac-1.md, src-tauri/src/sources.rs) : version, plateforme, profil, venvs, paquets[id, url, sha256, taille, dest, verifie], modele. Ajouts Windows : cote, signature_url, a_remplir, exigences, ports, adresses, wsl, sauvegarde, trousseau.",
+    "Tout ce que l'installateur telecharge est ICI. Une entree portant a_remplir=true n'a pas encore de somme : la Release la remplit (somme, taille, adresse) et retire a_remplir. L'installateur REFUSE de tourner tant qu'une entree a_remplir reste (mode reel).",
+    "minisign : somme de l'archive calculee sur le fichier telecharge de la version 0.12 ; sa signature minisig a ete verifiee avec la cle publique du projet (RWQf6LRCGA9i53mlYecO4IzT51TGPpvWucNSCh1CBM0QTaLn73Y7GFO3) par un petit verifieur Node (prouve, avec un temoin : fichier altere refuse).",
+    "ubuntu : somme lue dans SHA256SUMS du dossier public (HTTPS), sa signature GPG non verifiee ici. L'adresse vise le dossier DATE 20240423 (celui que « current » designait a la verification : meme somme, meme taille), pour qu'un nouveau « current » ne casse pas les installations.",
+    "ollama : somme = champ digest de l'API publique des Releases (v0.40.18), fichier NON retelecharge ici (1,6 Go).",
+    "node : somme lue dans SHASUMS256.txt de nodejs.org (26.4.0, linux-x64).",
+    "minisign-linux : l'archive Linux officielle de minisign 0.12, la meme version que minisign.exe ; somme calculee sur le fichier telecharge, et sa signature minisig verifiee avec la cle publique du projet minisign par le verifieur Node des tests (prouve, avec un temoin : un octet change est refuse). Le binaire x86_64 est statique ; sa somme est sha256_verifie. Il verifie les signatures DANS la distribution : Smart App Control de Windows 11 bloquerait minisign.exe, qui n'est pas signe (minisign.exe reste le repli).",
+    "python : l'archive officielle de python-build-standalone (cpython 3.14.10, x86_64-unknown-linux-gnu, install_only_stripped), la meme version que celle du Mac ; somme lue dans le SHA256SUMS officiel de sa version, taille par l'en-tete HTTP. Son nom officiel porte un « + », que la regle des noms de fichier de l'installateur refuse : elle est reposee sur fitra.life sous un nom simple, a l'octet pres (meme somme). Son adresse officielle est gardee dans « origine » (lue par le fabricant des paquets Linux, ignoree par l'installateur)."
+  ],
+  "exigences": {
+    "windows_build_minimum": 19041,
+    "windows_build_local": 19045,
+    "windows_build_miroir": 22621,
+    "disque_libre_go": 25,
+    "memoire_min_local_go": 8
+  },
+  "ports": {
+    "cockpit_depart": 4870,
+    "ollama_depart": 11435,
+    "interdits": [4317, 4399, 11434]
+  },
+  "adresses": {
+    "cockpit": "http://127.0.0.1:{port}/",
+    "ollama": "http://127.0.0.1:{port}/api/version",
+    "ollama_depuis_wsl": "http://{hote}:{port}/api/version"
+  },
+  "wsl": {
+    "distribution": "Fitra",
+    "utilisateur": "fitra",
+    "marqueur": "/etc/fitra-distro",
+    "installateur_linux": "windows/linux/installer-cousin.sh",
+    "profils": "anamnese/plateforme/profils.json",
+    "filtre": "AIOS/jarvis/filtre-identite.json",
+    "juge": "anamnese",
+    "naissance": "Desktop/anamnese/data/naissance",
+    "services": ["naissance-cockpit.service", "naissance-demon.service", "naissance-consolidation.timer"],
+    "env": {}
+  },
+  "sauvegarde": {
+    "chemins_wsl": [
+      "Desktop/anamnese/data",
+      "AIOS/cockpit/data",
+      "AIOS/jarvis",
+      ".config/naissance",
+      ".config/jarvis"
+    ],
+    "a_garder": 5
+  },
+  "trousseau": {
+    "cibles": ["fitra-coeur"]
+  },
+  "paquets": [
+    {
+      "id": "minisign",
+      "cote": "windows",
+      "url": "https://github.com/jedisct1/minisign/releases/download/0.12/minisign-0.12-win64.zip",
+      "sha256": "37b600344e20c19314b2e82813db2bfdcc408b77b876f7727889dbd46d539479",
+      "taille": 252505,
+      "dest": "programmes/minisign",
+      "verifie": "minisign-win64/x86_64/minisign.exe",
+      "sha256_verifie": "5535be9e4e123831ebe6ef324aafe9dde507015c176191f9e20c3ad60567f9e1"
+    },
+    {
+      "id": "ubuntu",
+      "cote": "windows",
+      "url": "https://cloud-images.ubuntu.com/wsl/releases/noble/20240423/ubuntu-noble-wsl-amd64-wsl.rootfs.tar.gz",
+      "sha256": "8251e27ffff381a4af5f41dcb94d867de3e0d9774a9241908ab34555d99315ea",
+      "taille": 356739129,
+      "dest": "telechargements"
+    },
+    {
+      "id": "ollama",
+      "cote": "windows",
+      "url": "https://github.com/ollama/ollama/releases/download/v0.40.18/ollama-windows-amd64.zip",
+      "sha256": "ca97292ac1e9acc77fcf473bb2741fa6acd12e3798f261b419680068b7cc4c16",
+      "taille": 1717307988,
+      "dest": "programmes/ollama",
+      "verifie": "ollama.exe"
+    },
+    {
+      "id": "minisign-linux",
+      "cote": "wsl",
+      "url": "https://github.com/jedisct1/minisign/releases/download/0.12/minisign-0.12-linux.tar.gz",
+      "sha256": "9a599b48ba6eb7b1e80f12f36b94ceca7c00b7a5173c95c3efc88d9822957e73",
+      "taille": 271043,
+      "dest": "programmes/minisign-linux",
+      "strip": 1,
+      "verifie": "x86_64/minisign",
+      "sha256_verifie": "2c74dffcc1c9a5ee55957c60971998ace2b89f22585631594ec2152c588af8db"
+    },
+    {
+      "id": "node",
+      "cote": "wsl",
+      "url": "https://nodejs.org/dist/v26.4.0/node-v26.4.0-linux-x64.tar.xz",
+      "sha256": "5c4286dcd5bbd5acb1ccc7eb0e088bd5eb1e3affad671ee9364004f8f6a4a431",
+      "taille": 33395380,
+      "dest": "programmes/node",
+      "strip": 1,
+      "verifie": "bin/node"
+    },
+    {
+      "id": "python",
+      "cote": "wsl",
+      "url": "https://fitra.life/telechargements/windows/programmes/fitra-python-3.14.10-linux-x64.tar.gz",
+      "origine": "https://github.com/astral-sh/python-build-standalone/releases/download/20261124/cpython-3.14.10%2B20261124-x86_64-unknown-linux-gnu-install_only_stripped.tar.gz",
+      "sha256": "73ee0629c19e9f87077f318cd50d7e703137c274479ce8e8fd5723e75c86c9bc",
+      "taille": 36887544,
+      "strip": 1,
+      "dest": "programmes/python",
+      "verifie": "bin/python3"
+    },
+    {
+      "id": "code",
+      "cote": "wsl",
+      "a_remplir": true,
+      "url": "https://fitra.life/telechargements/windows/VERSION/fitra-code-VERSION-windows.tar.xz",
+      "signature_url": "https://fitra.life/telechargements/windows/VERSION/fitra-code-VERSION-windows.tar.xz.sig",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "taille": 0,
+      "dest": "code",
+      "verifie": "windows/linux/installer-cousin.sh"
+    },
+    {
+      "id": "deps",
+      "cote": "wsl",
+      "a_remplir": true,
+      "url": "https://fitra.life/telechargements/windows/VERSION/fitra-deps-VERSION-linux-x64.tar.xz",
+      "signature_url": "https://fitra.life/telechargements/windows/VERSION/fitra-deps-VERSION-linux-x64.tar.xz.sig",
+      "sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+      "taille": 0,
+      "dest": "programmes/deps"
+    }
+  ],
+  "modele": {
+    "nom": "gemma4",
+    "tag": "e4b-it-q4_K_M",
+    "registre": "https://registry.ollama.ai/v2/library/",
+    "origine": "registre officiel d'Ollama (registry.ollama.ai), lu le jour de la fabrication de la table : le manifeste exact et sa somme (son digest), et chaque blob (sha256, taille). Le registre est adresse par contenu : chaque blob est verifie contre cette table ; un ecart arrete tout.",
+    "manifeste_sha256": "dc35e8d9c6061baa6f0fa870975ab6932e2542b579b13ea0f199fa4bb7300c9c",
+    "manifeste_texte": "{\"schemaVersion\":2,\"mediaType\":\"application/vnd.docker.distribution.manifest.v2+json\",\"config\":{\"mediaType\":\"application/vnd.docker.container.image.v1+json\",\"digest\":\"sha256:7ca1ae564b24fefd47da34cc579b906b75024860ed4e5bfbfa6d6cbd9777cee5\",\"size\":241},\"layers\":[{\"mediaType\":\"application/vnd.ollama.image.model\",\"digest\":\"sha256:370c2879f17648d337b0ab4e208fdce348e24d1060064e93d7645daafd56d39c\",\"size\":5493439296,\"from\":\"gemma4-validation-20260929:e4b-imatrix-attention-q6-q8-draft2\"},{\"mediaType\":\"application/vnd.ollama.image.projector\",\"digest\":\"sha256:4cb21b935cd7e79daed76f3154e82f2f160ad7a9d8d22cb5f14c7b93d5fb38ba\",\"size\":991552256,\"from\":\"gemma4-validation-20260929:e4b-imatrix-attention-q6-q8-draft2\"},{\"mediaType\":\"application/vnd.ollama.image.draft\",\"digest\":\"sha256:05612e54110f8f68bade01dfcc546cdc6914d11dde0b650a65f263f0f87bbbd2\",\"size\":98653280,\"from\":\"gemma4-validation-20260929:e4b-imatrix-attention-q6-q8-draft2\"},{\"mediaType\":\"application/vnd.ollama.image.template\",\"digest\":\"sha256:b507b9c2f6ca642bffcd06665ea7c91f235fd32daeefdf875a0f938db05fb315\",\"size\":13,\"from\":\"gemma4-validation-20260929:e4b-imatrix-attention-q6-q8-draft2\"},{\"mediaType\":\"application/vnd.ollama.image.license\",\"digest\":\"sha256:7339fa418c9ad3e8e12e74ad0fd26a9cc4be8703f9c110728a992b193be85cb2\",\"size\":11355,\"from\":\"gemma4-validation-20260929:e4b-imatrix-attention-q6-q8-draft2\"},{\"mediaType\":\"application/vnd.ollama.image.params\",\"digest\":\"sha256:2365fbb6d97bf654fdda0353b7505baa2254c662122cff0f153e4b47e6220ded\",\"size\":64}],\"runner\":\"llamacpp\",\"format\":\"gguf\"}",
+    "blobs": [
+      {
+        "url": "https://registry.ollama.ai/v2/library/gemma4/blobs/sha256:7ca1ae564b24fefd47da34cc579b906b75024860ed4e5bfbfa6d6cbd9777cee5",
+        "sha256": "7ca1ae564b24fefd47da34cc579b906b75024860ed4e5bfbfa6d6cbd9777cee5",
+        "taille": 241,
+        "type": "application/vnd.docker.container.image.v1+json"
+      },
+      {
+        "url": "https://registry.ollama.ai/v2/library/gemma4/blobs/sha256:370c2879f17648d337b0ab4e208fdce348e24d1060064e93d7645daafd56d39c",
+        "sha256": "370c2879f17648d337b0ab4e208fdce348e24d1060064e93d7645daafd56d39c",
+        "taille": 5493439296,
+        "type": "application/vnd.ollama.image.model"
+      },
+      {
+        "url": "https://registry.ollama.ai/v2/library/gemma4/blobs/sha256:4cb21b935cd7e79daed76f3154e82f2f160ad7a9d8d22cb5f14c7b93d5fb38ba",
+        "sha256": "4cb21b935cd7e79daed76f3154e82f2f160ad7a9d8d22cb5f14c7b93d5fb38ba",
+        "taille": 991552256,
+        "type": "application/vnd.ollama.image.projector"
+      },
+      {
+        "url": "https://registry.ollama.ai/v2/library/gemma4/blobs/sha256:05612e54110f8f68bade01dfcc546cdc6914d11dde0b650a65f263f0f87bbbd2",
+        "sha256": "05612e54110f8f68bade01dfcc546cdc6914d11dde0b650a65f263f0f87bbbd2",
+        "taille": 98653280,
+        "type": "application/vnd.ollama.image.draft"
+      },
+      {
+        "url": "https://registry.ollama.ai/v2/library/gemma4/blobs/sha256:b507b9c2f6ca642bffcd06665ea7c91f235fd32daeefdf875a0f938db05fb315",
+        "sha256": "b507b9c2f6ca642bffcd06665ea7c91f235fd32daeefdf875a0f938db05fb315",
+        "taille": 13,
+        "type": "application/vnd.ollama.image.template"
+      },
+      {
+        "url": "https://registry.ollama.ai/v2/library/gemma4/blobs/sha256:7339fa418c9ad3e8e12e74ad0fd26a9cc4be8703f9c110728a992b193be85cb2",
+        "sha256": "7339fa418c9ad3e8e12e74ad0fd26a9cc4be8703f9c110728a992b193be85cb2",
+        "taille": 11355,
+        "type": "application/vnd.ollama.image.license"
+      },
+      {
+        "url": "https://registry.ollama.ai/v2/library/gemma4/blobs/sha256:2365fbb6d97bf654fdda0353b7505baa2254c662122cff0f153e4b47e6220ded",
+        "sha256": "2365fbb6d97bf654fdda0353b7505baa2254c662122cff0f153e4b47e6220ded",
+        "taille": 64,
+        "type": "application/vnd.ollama.image.params"
+      }
+    ]
+  }
+}

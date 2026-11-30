@@ -1,0 +1,17 @@
+{
+  "note": "Liste PUBLIQUE et FICTIVE des noms gardes, pour la CI et toute copie sans la liste locale (noms-gardes.local.json, jamais suivie). Les tests et les mutants des noms s'y jouent avec ces faux noms : le controle est exerce partout, la vraie liste reste locale.",
+  "partout": [
+    "Quiblorx",
+    "Zephyrinette-Fictive"
+  ],
+  "livres": [
+    "Vrombistan"
+  ],
+  "chemins": {
+    "interdit": "/Users/",
+    "permis": [
+      "/Users/Shared",
+      "/Users/<"
+    ]
+  }
+}

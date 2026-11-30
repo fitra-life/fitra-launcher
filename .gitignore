@@ -1,0 +1,14 @@
+target/
+build/
+*.key
+*.sec
+*.p12
+.env
+node_modules/
+*.log
+# la liste LOCALE des noms gardes (jamais suivie, jamais copiee : voir windows/tests/aide.js)
+windows/tests/noms-gardes.local.json
+# icon.ico ne vit pas dans le depot : la CI le fabrique depuis icons/icon.svg (tauri icon)
+src-tauri/icons/icon.ico
+# la commande de signature que la CI ecrit le temps de la construction (bundle > windows > signCommand) : jamais suivie
+src-tauri/signature.conf.json

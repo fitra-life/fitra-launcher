@@ -1,0 +1,27 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "active": true,
+    "publisher": "Fitra",
+    "copyright": "Copyright 2026 the Fitra authors. Apache License 2.0; the name and logo of Fitra are trademarks.",
+    "targets": ["nsis"],
+    "resources": {
+      "../windows/lancer-en-admin.ps1": "windows/lancer-en-admin.ps1",
+      "../windows/installer-fitra.ps1": "windows/installer-fitra.ps1",
+      "../windows/desinstaller-fitra.ps1": "windows/desinstaller-fitra.ps1",
+      "../windows/fitra-commun.ps1": "windows/fitra-commun.ps1",
+      "../windows/motifs-wsl.json": "windows/motifs-wsl.json",
+      "../windows/sources.json": "windows/sources.json"
+    },
+    "windows": {
+      "webviewInstallMode": { "type": "downloadBootstrapper", "silent": true },
+      "nsis": {
+        "installMode": "currentUser",
+        "languages": ["French"],
+        "displayLanguageSelector": false,
+        "installerHooks": "./windows/hooks.nsh",
+        "template": "./windows/installer.nsi"
+      }
+    }
+  }
+}

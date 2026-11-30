@@ -1,0 +1,266 @@
+# Builds the Fitra launcher for Windows (Tauri, NSIS setup) from this repository, checks the licenses of the Rust crates it is built
+# with, and signs it only on a version tag, and only if the code signing certificate is configured.
+# What it never does: publish. There is no release and no upload anywhere: the artifacts are checked and published by a person.
+# It has no pull request trigger at all: code proposed from a fork never runs here, and never sees a secret.
+# Secrets are read by ONE step only, the signature step, and only secrets named FITRA_SIGN_*.
+name: Build the Windows setup
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  texte:
+    name: Text tests of the launcher, its setup and its Windows scripts (no Windows needed)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Text tests (each listed file must exist in this copy)
+        run: |
+          tests="windows/tests/tauri.test.js windows/tests/exe-nsis.test.js windows/tests/branchement.test.js windows/tests/verrou.test.js"
+          for t in $tests; do
+            [ -f "$t" ] || { echo "::error::$t is missing from this copy"; exit 1; }
+          done
+          if [ -f windows/tests/double-clic.test.js ]; then tests="$tests windows/tests/double-clic.test.js"; fi
+          node --test $tests
+
+  licences:
+    name: Licenses of the Rust crates built for x86_64-pc-windows-msvc (cargo-deny, cargo-about)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_DENY_VERSION: "0.20.2"
+      CARGO_ABOUT_VERSION: "0.9.3"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Rust stable
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustc -vV
+      - name: cargo-deny and cargo-about at fixed versions (built from crates.io with their own Cargo.lock)
+        run: |
+          cargo install --locked cargo-deny --version "$CARGO_DENY_VERSION"
+          cargo install --locked cargo-about --version "$CARGO_ABOUT_VERSION"
+          cargo deny --version
+          cargo about --version
+      - name: The license of this crate (Apache-2.0, as LICENSE and REUSE.toml say), stated in Cargo.toml for this job if it is not yet
+        # cargo-deny and cargo-about refuse a crate without a license. This job builds nothing that is shipped.
+        run: |
+          if ! grep -q '^license = ' src-tauri/Cargo.toml; then
+            sed -i 's/^edition = "2021"$/&\nlicense = "Apache-2.0"/' src-tauri/Cargo.toml
+          fi
+          grep -qx 'license = "Apache-2.0"' src-tauri/Cargo.toml || { echo "::error::src-tauri/Cargo.toml: the license is not Apache-2.0"; exit 1; }
+      - name: cargo deny check licenses (fails on any license outside the allow list of deny.toml)
+        run: cargo deny --manifest-path src-tauri/Cargo.toml --locked --config deny.toml check licenses
+      - name: THIRD-PARTY-LICENSES (cargo about, the same target and the same licenses)
+        run: |
+          mkdir -p licences
+          cargo about generate --locked --fail --manifest-path src-tauri/Cargo.toml --config about.toml --output-file licences/THIRD-PARTY-LICENSES about.hbs
+          test -s licences/THIRD-PARTY-LICENSES
+      - name: Keep THIRD-PARTY-LICENSES
+        uses: actions/upload-artifact@v4
+        with:
+          name: third-party-licenses
+          path: licences/THIRD-PARTY-LICENSES
+          if-no-files-found: error
+
+  tauri:
+    # The launcher and its NSIS setup (the bundler of Tauri, with the template src-tauri/windows/installer.nsi).
+    name: The launcher and Fitra-Setup (Tauri CLI 2.12.6, NSIS) for x86_64-pc-windows-msvc
+    needs: [texte, licences]
+    # On a version tag, the job runs in the environment "signature": it waits for the approval of its reviewer, and only that environment
+    # holds the secrets FITRA_SIGN_*. Any other run uses "construction", which has no secret and needs no approval.
+    environment: ${{ startsWith(github.ref, 'refs/tags/v') && 'signature' || 'construction' }}
+    runs-on: windows-2025
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: The version (tauri.conf.json); on a tag, the tag must name it
+        id: version
+        run: |
+          mkdir -p logs exe
+          v=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          echo "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "::error::the version $v is not X.Y.Z"; exit 1; }
+          if [ "$GITHUB_REF_TYPE" = "tag" ] && [ "$GITHUB_REF_NAME" != "v$v" ]; then
+            echo "::error::the tag $GITHUB_REF_NAME does not name the version of tauri.conf.json (v$v)"
+            exit 1
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+      - name: Rust stable for x86_64-pc-windows-msvc (the native target of the runner)
+        run: |
+          rustup toolchain install stable --profile minimal --target x86_64-pc-windows-msvc
+          rustup default stable
+          { rustc -vV; cargo -V; } | tee logs/tools.txt
+      - name: The icons, made from their SVG sources by tauri icon (no binary image in the repository)
+        run: |
+          npx --yes @tauri-apps/cli@2.12.6 icon src-tauri/icons/icon.svg --output logs/icons 2>&1 | tee logs/icons.log
+          test -f logs/icons/icon.ico || { echo "::error::tauri icon did not make icon.ico"; exit 1; }
+          cp logs/icons/icon.ico src-tauri/icons/icon.ico
+          if [ -f logs/icons/icon.png ]; then cp logs/icons/icon.png src-tauri/icons/icon.png; fi
+          npx --yes @tauri-apps/cli@2.12.6 icon src-tauri/icons/tray.svg --output logs/tray --png 44 2>&1 | tee -a logs/icons.log
+          n=$(ls logs/tray/*.png | wc -l)
+          [ "$n" -eq 1 ] || { echo "::error::tauri icon --png 44 made $n images instead of one"; exit 1; }
+          cp logs/tray/*.png src-tauri/icons/tray.png
+      - name: The published table of this version (fitra.life), checked against its minisign signature, becomes windows/sources.json
+        # The trust anchors are the two public keys of windows/sources.json in this repository (the keys the launcher embeds).
+        # .github/ci/table-publiee.js <dir> <version> <keys.json> <output> checks that SHA256SUMS is signed by one of them (minisign,
+        # prehashed ED signatures only), that it lists sources-<V>.json exactly once with the sha256 of the downloaded table, and that
+        # the table is complete for this version (version_code, plateforme, nothing left to fill, the same keys, the code and deps
+        # packages under /<V>/ with their signatures). It writes <output> only if every check passes, and never uses the network.
+        # No published table for this version: the job fails here, nothing is built.
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          base="https://fitra.life/telechargements/windows/$VERSION"
+          mkdir -p table
+          for f in SHA256SUMS SHA256SUMS.minisig "sources-$VERSION.json"; do
+            if ! curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -o "table/$f" "$base/$f"; then
+              echo "::error::no published table for version $VERSION: $base/$f cannot be downloaded (publish the version on fitra.life first)"
+              exit 1
+            fi
+          done
+          node .github/ci/table-publiee.js table "$VERSION" windows/sources.json windows/sources.json 2>&1 | tee logs/table.txt
+      - name: THIRD-PARTY-LICENSES (artifact of the licences job of this run)
+        uses: actions/download-artifact@v4
+        with:
+          name: third-party-licenses
+          path: licences
+      - name: THIRD-PARTY-LICENSES becomes a resource of the setup (installed next to the launcher)
+        # In this run only: one key is added to the map of resources of tauri.windows.conf.json, the others stay.
+        run: |
+          test -s licences/THIRD-PARTY-LICENSES
+          node -e "
+            const fs = require('fs');
+            const f = 'src-tauri/tauri.windows.conf.json';
+            const c = JSON.parse(fs.readFileSync(f, 'utf8'));
+            const avant = Object.keys(c.bundle.resources).length;
+            c.bundle.resources['../licences/THIRD-PARTY-LICENSES'] = 'THIRD-PARTY-LICENSES.txt';
+            if (Object.keys(c.bundle.resources).length !== avant + 1) throw new Error('the resources were not extended');
+            fs.writeFileSync(f, JSON.stringify(c, null, 2) + '\n');
+          "
+      - name: No signature outside a version tag (a line in the summary)
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ligne = "Signature: NO. This run is not on a version tag: Fitra-Setup is NOT SIGNED (Smart App Control of Windows 11 would block it)."
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value $ligne
+          Write-Host $ligne
+          'non' | Out-File -Encoding ascii logs\signature.txt
+      - name: Signature of every binary by Tauri (RSA, sha256, RFC 3161 timestamp) - version tags only, if the certificate exists - NOT PROVEN with a real certificate
+        # THE ONLY STEP THAT READS SECRETS (FITRA_SIGN_*). It signs nothing itself: it checks the certificate (in a certificate store of
+        # the machine, RSA) and writes src-tauri/signature.conf.json (bundle > windows > signCommand). Tauri then calls that command on
+        # EVERY binary it makes: the launcher exe (before it goes into the setup), the uninstaller, the NSIS plugins and the setup itself.
+        # NOT PROVEN: no run has signed with a real certificate yet. The certificate must already be in a store of this machine.
+        if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+        env:
+          FITRA_SIGN_SHA1: ${{ secrets.FITRA_SIGN_SHA1 }}
+          FITRA_SIGN_TSA: ${{ secrets.FITRA_SIGN_TSA }}
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $env:FITRA_SIGN_SHA1) {
+            $ligne = "Signature: NO. The secret FITRA_SIGN_SHA1 does not exist: Fitra-Setup is NOT SIGNED (Smart App Control of Windows 11 would block it)."
+            Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value $ligne
+            Write-Host $ligne
+            'non' | Out-File -Encoding ascii logs\signature.txt
+            exit 0
+          }
+          $sha1 = $env:FITRA_SIGN_SHA1.Trim()
+          $cert = @(Get-ChildItem Cert:\CurrentUser\My, Cert:\LocalMachine\My -ErrorAction SilentlyContinue | Where-Object { $_.Thumbprint -eq $sha1 }) | Select-Object -First 1
+          if (-not $cert) { throw "the certificate $sha1 is in no certificate store of this machine" }
+          if ($cert.PublicKey.Oid.FriendlyName -ne 'RSA') { throw "the certificate is $($cert.PublicKey.Oid.FriendlyName), not RSA: Smart App Control asks for RSA" }
+          if (-not $env:FITRA_SIGN_TSA) { throw 'FITRA_SIGN_TSA (the RFC 3161 timestamp server) is missing' }
+          $conf = [ordered]@{ bundle = [ordered]@{ windows = [ordered]@{ signCommand = [ordered]@{
+            cmd = 'signtool.exe'
+            args = @('sign', '/sha1', $sha1, '/fd', 'sha256', '/tr', $env:FITRA_SIGN_TSA, '/td', 'sha256', '/d', 'Fitra', '%1')
+          } } } }
+          $conf | ConvertTo-Json -Depth 6 | Out-File -Encoding ascii src-tauri\signature.conf.json
+          'oui' | Out-File -Encoding ascii logs\signature.txt
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "Signature: YES (RSA, sha256, RFC 3161 timestamp) on the launcher exe, the uninstaller, the NSIS plugins and the setup."
+        # ---- VARIANT 1, Certum SimplySign Desktop (cloud certificate): the step above works unchanged IF SimplySign Desktop is installed
+        # ---- and logged in on this machine before it, because the certificate then appears in Cert:\CurrentUser\My. Its login asks
+        # ---- for a one-time code from the SimplySign phone app: Certum documents no headless login, so this variant is NOT PROVEN.
+        # ---- VARIANT 2, SSL.com eSigner (CodeSignTool), if Certum cannot sign headless: replace the signCommand block above by
+        #   env: { ES_USERNAME: ${{ secrets.FITRA_SIGN_ES_USERNAME }}, ES_PASSWORD: ${{ secrets.FITRA_SIGN_ES_PASSWORD }},
+        #          ES_CREDENTIAL_ID: ${{ secrets.FITRA_SIGN_ES_CREDENTIAL_ID }}, ES_TOTP_SECRET: ${{ secrets.FITRA_SIGN_ES_TOTP_SECRET }} }
+        #   signCommand = [ordered]@{ cmd = 'CodeSignTool.bat'; args = @('sign', "-username=$env:ES_USERNAME", "-password=$env:ES_PASSWORD",
+        #     "-credential_id=$env:ES_CREDENTIAL_ID", "-totp_secret=$env:ES_TOTP_SECRET", '-input_file_path=%1', '-override=true') }
+        #   (signature.conf.json then holds secrets: never in an artifact, and the build step deletes it). NOT PROVEN either.
+      - name: Build the launcher and Fitra-Setup (Tauri CLI 2.12.6, NSIS, Cargo.lock respected)
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          export FITRA_MAJ_CLE="$(node -e "process.stdout.write(require('./windows/sources.json').cle_publique.join(','))")"
+          [ "$(printf %s "$FITRA_MAJ_CLE" | tr ',' '\n' | grep -c '^RW')" = 2 ] || { echo "::error::FITRA_MAJ_CLE: two keys expected"; exit 1; }
+          conf=""
+          if [ -f src-tauri/signature.conf.json ]; then conf="--config $(pwd -W)/src-tauri/signature.conf.json"; fi
+          # --config: an absolute Windows path (pwd -W); after --: the arguments of cargo build
+          npx --yes @tauri-apps/cli@2.12.6 build --bundles nsis --target x86_64-pc-windows-msvc $conf -- --locked 2>&1 | tee logs/build.log
+          rm -f src-tauri/signature.conf.json
+          set -- src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe
+          [ "$#" -eq 1 ] && [ -f "$1" ] || { echo "::error::one *-setup.exe expected, found: $#"; exit 1; }
+          # the output name of Tauri (Fitra_<version>_x64-setup.exe) cannot be set: it is copied under its published name
+          cp "$1" "exe/Fitra-Setup-$VERSION.exe"
+          cp licences/THIRD-PARTY-LICENSES exe/THIRD-PARTY-LICENSES
+      - name: What Windows says about the setup (signature, certificate, timestamp), and its SHA-256
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = (Get-Content src-tauri\tauri.conf.json -Raw | ConvertFrom-Json).version
+          $sortie = Join-Path (Get-Location).Path "exe\Fitra-Setup-$version.exe"
+          $sig = Get-AuthenticodeSignature $sortie
+          $attendu = ((Get-Content logs\signature.txt -Raw).Trim() -eq 'oui')
+          if ($attendu -and $sig.Status -ne 'Valid') { throw "the certificate existed but the signature of the setup is $($sig.Status)" }
+          if ($attendu -and $sig.SignerCertificate.PublicKey.Oid.FriendlyName -ne 'RSA') { throw 'the setup is not signed with an RSA certificate' }
+          if ($attendu -and -not $sig.TimeStamperCertificate) { throw 'the signature of the setup has no timestamp' }
+          $hash = (Get-FileHash -Algorithm SHA256 $sortie).Hash.ToLower()
+          $somme = Join-Path (Get-Location).Path "exe\Fitra-Setup-$version.exe.sha256"
+          [IO.File]::WriteAllText($somme, "$hash  Fitra-Setup-$version.exe`n", (New-Object System.Text.UTF8Encoding($false)))
+          $info = @("version: $version", "Authenticode signature of the setup: $($sig.Status)", ('size: ' + (Get-Item $sortie).Length + ' bytes'), "sha256: $hash")
+          $info | ForEach-Object { Write-Host $_; Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value $_ }
+      - name: Keep the build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: logs
+          if-no-files-found: ignore
+      - name: Keep the setup, its SHA-256 and THIRD-PARTY-LICENSES (14 days; publishing them stays a human step)
+        uses: actions/upload-artifact@v4
+        with:
+          name: fitra-setup
+          path: exe
+          if-no-files-found: error
+          retention-days: 14

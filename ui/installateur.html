@@ -1,0 +1,401 @@
+<!doctype html><html lang="fr"><meta charset="utf-8"><title>Installer Fitra</title>
+<link rel="stylesheet" href="style.css">
+<style>
+  .etapes{list-style:none;margin:12px 0;padding:0}
+  .etapes li{padding:4px 0;display:flex;gap:8px;align-items:baseline}
+  .etapes li::before{content:"○";color:#8886}
+  .etapes li.fait::before{content:"●";color:var(--ok)}
+  .etapes li.saute::before{content:"●";color:#8886}
+  .etapes li.debut::before{content:"◐";color:var(--accent)}
+  .etapes li.erreur::before{content:"✕";color:var(--ko)}
+  .barre{height:8px;border-radius:4px;background:#8883;overflow:hidden;margin:8px 0}
+  .barre>i{display:block;height:100%;width:0;background:var(--accent);transition:width .2s}
+  input[type=text]{font:inherit;padding:8px 10px;border-radius:8px;border:1px solid #8886;width:70%;background:transparent;color:inherit}
+  [hidden]{display:none !important}
+  .langues{display:flex;gap:6px;margin:0 0 14px}
+  .langues button{margin:0;padding:4px 12px;font-size:13px}
+  .langues button.actif{outline:2px solid var(--accent);outline-offset:1px}
+  label.case{display:flex;gap:10px;align-items:flex-start;margin:12px 0;cursor:pointer}
+  label.case input{margin-top:5px;flex:none;width:18px;height:18px}
+  label.case.coupe{opacity:.6;cursor:not-allowed}
+  .charte-texte{max-height:52vh;overflow:auto;border:1px solid var(--accent);border-radius:8px;padding:4px 16px;margin:10px 0;line-height:1.5}
+  .charte-texte h2{font-size:19px;margin:12px 0 6px}.charte-texte h3{font-size:16px;margin:14px 0 4px}.charte-texte h4{font-size:15px;margin:12px 0 4px}
+  .charte-texte ol,.charte-texte ul{padding-inline-start:22px;margin:6px 0}.charte-texte li{margin:4px 0}
+  .charte-texte blockquote{margin:8px 0;padding-inline-start:12px;border-inline-start:3px solid var(--accent)}
+  .avis{border:1px dashed var(--accent);border-radius:8px;padding:8px 12px;margin:10px 0;font-size:14px}
+  .petit{font-size:14px;opacity:.85}
+  button:disabled{opacity:.4;cursor:not-allowed}
+  .retour{margin:0 0 12px;padding:4px 12px;font-size:13px}
+</style>
+<div class="haut"><button id="retour" class="secondaire retour" hidden></button></div>
+<div class="avis" id="arret" role="alertdialog" aria-labelledby="arret-question" hidden>
+  <p><b id="arret-question"></b></p>
+  <p id="arret-detail" class="petit"></p>
+  <button id="arret-non"></button><button id="arret-oui" class="secondaire"></button>
+</div>
+<h1 id="titre">Installer Fitra</h1>
+
+<section id="accueil" hidden>
+  <p>Ton IA vit sur ta machine : sa mémoire, ses réglages et ses outils restent chez toi.</p>
+  <p>Je regarde d'abord si ta machine est assez forte. Rien n'est téléchargé sans que la somme de contrôle soit vérifiée.</p>
+  <p class="avis" id="memoire-attend" hidden></p>
+  <button id="commencer">Commencer</button>
+</section>
+
+<section id="majeur" hidden>
+  <div class="langues" id="langues-majeur"></div>
+  <h1 id="majeur-titre"></h1>
+  <p id="majeur-texte"></p>
+  <label class="case">
+    <input type="checkbox" id="majeur-case">
+    <span id="majeur-libelle"></span>
+  </label>
+  <button id="majeur-continuer" disabled></button><button id="majeur-quitter" class="secondaire"></button>
+</section>
+
+<section id="charte" hidden>
+  <div class="langues" id="langues-charte"></div>
+  <h1 id="charte-titre"></h1>
+  <p class="avis" id="charte-etat"></p>
+  <button id="charte-reessayer" class="secondaire" hidden></button>
+  <div class="charte-texte" id="charte-texte"></div>
+  <p><button id="charte-en-ligne" class="secondaire" hidden></button></p>
+  <button id="engage" disabled></button><button id="refuse" class="secondaire"></button>
+  <p id="charte-erreur" class="ko"></p>
+</section>
+
+<section id="refus" hidden>
+  <div class="carte"><p id="refus-texte"></p><button id="refus-quitter" class="secondaire"></button></div>
+</section>
+
+<section id="mesure" hidden>
+  <p id="mesure-texte">Je prépare l'outil de mesure…</p>
+  <div class="barre"><i id="mesure-barre"></i></div>
+</section>
+
+<section id="verdict" hidden>
+  <div class="carte" id="verdict-carte"><h1 id="verdict-titre"></h1><p id="verdict-texte"></p></div>
+  <div id="prenom" hidden>
+    <p>Ton prénom (elle t'appellera comme tu voudras) :</p>
+    <p><input type="text" id="prenom-champ" maxlength="40" autocomplete="off" placeholder="ton prénom"></p>
+    <button id="installer">Installer</button>
+    <p id="prenom-erreur" class="ko"></p>
+  </div>
+  <button id="fermer-verdict" class="secondaire" hidden>Fermer</button>
+</section>
+
+<section id="installation" hidden>
+  <p id="install-texte">Installation en cours…</p>
+  <div class="barre"><i id="install-barre"></i></div>
+  <ul class="etapes" id="etapes"></ul>
+</section>
+
+<section id="fini" hidden>
+  <div class="carte"><h1>Fitra est prêt</h1><p id="fini-texte">Son cockpit s'ouvre dans une fenêtre.</p></div>
+</section>
+
+<section id="installe" hidden>
+  <p id="installe-texte">Fitra est déjà installé. Son cockpit tourne dans la fenêtre « Fitra ».</p>
+</section>
+
+<section id="erreur" hidden>
+  <div class="carte"><h1>Ça n'a pas marché</h1><p id="erreur-texte" class="ko"></p>
+  <p>Rien n'est dit « fait » à moitié : tu peux relancer, l'installation reprend là où elle s'est arrêtée.</p>
+  <button id="reessayer">Réessayer</button></div>
+</section>
+
+<section id="desinstaller" hidden>
+  <div class="carte"><h1>Désinstaller Fitra</h1>
+  <p>Cela arrête Fitra et retire son code et ses programmes. Il ne restera que l'appli, que tu pourras glisser à la corbeille. Que faire de sa mémoire ?</p>
+  <label class="case"><input type="radio" name="des-mode" id="mode-garder" value="garder" checked><span><b>Garder ma mémoire</b> (conseillé). Sa mémoire, ses conversations, ses promesses, son profil et son nom restent sur ce Mac, marqués : si tu réinstalles Fitra, elle les reprend. Seules les clés (ta clé d'API, tes connexions ChatGPT ou OpenRouter) sont retirées : elles seront à redonner.</span></label>
+  <label class="case coupe"><input type="radio" name="des-mode" id="mode-exporter" value="exporter" disabled><span><b>Exporter d'abord</b>. Pas encore disponible : la section « Sauvegarde » n'existe pas encore dans cette version. En attendant, « Garder ma mémoire » la conserve sur ce Mac.</span></label>
+  <label class="case"><input type="radio" name="des-mode" id="mode-tout" value="tout"><span><b>Tout effacer</b> : sa mémoire, son profil, son nom et ses sauvegardes sont supprimés. Rien ne pourra être retrouvé.</span></label>
+  <div id="confirmation-tout" hidden>
+    <p>Pour effacer, tape le nom de l'IA : <b id="nom-a-taper"></b></p>
+    <p><input type="text" id="nom-confirme" autocomplete="off" aria-label="Le nom de l'IA"></p>
+  </div>
+  <button id="confirmer-desinstaller">Désinstaller</button><button id="annuler-desinstaller" class="secondaire">Annuler</button>
+  <p id="desinstaller-texte"></p></div>
+</section>
+
+<script>
+const T = window.__TAURI__, invoke = T.core.invoke, listen = T.event.listen;
+const $ = (id) => document.getElementById(id);
+const sections = ['accueil', 'majeur', 'charte', 'refus', 'mesure', 'verdict', 'installation', 'fini', 'installe', 'erreur', 'desinstaller'];
+const montrer = (...ids) => { sections.forEach(s => $(s).hidden = !ids.includes(s)); };
+const marque = (etat) => { document.title = 'etat:' + etat; };
+const params = new URLSearchParams(location.search);
+const AUTO = params.get('auto');
+let etat = { installe: false, acceptation: false };
+
+const NOMS = {
+  'espace': 'Le dossier de Fitra', 'sauvegarde': 'Sauvegarde de ton profil et de ta mémoire',
+  'paquet:node': 'Node (le moteur du cockpit)', 'paquet:python': 'Python (la mémoire et les outils)', 'paquet:ollama': 'Ollama (le cœur local)',
+  'paquet:code': 'Le code de Fitra', 'paquet:deps': 'Les bibliothèques', 'modele': 'Le modèle du cœur',
+  'code': 'Mise en place du code', 'dependances': 'Bibliothèques en place', 'profil': 'Ton profil', 'naissance': 'Son nom et le dictionnaire du filtre', 'memoire': 'Sa mémoire',
+};
+const lignes = {};
+function ligne(etape) {
+  if (!lignes[etape]) { const li = document.createElement('li'); li.textContent = NOMS[etape] || etape; $('etapes').appendChild(li); lignes[etape] = li; }
+  return lignes[etape];
+}
+let fait = 0; const TOTAL = Object.keys(NOMS).length;
+let phase = 'mesure';
+
+const SANS_RETOUR = ['accueil', 'fini', 'installe', 'desinstaller'];
+const pile = []; let courant = null;
+let session = 0;
+let travail = null;
+function majRetour() { $('retour').hidden = SANS_RETOUR.includes(courant) || pile.length === 0; }
+function aller(id, o = {}) {
+  if (o.racine) pile.length = 0; else if (courant && courant !== id && !o.remplacer) pile.push(courant);
+  courant = id; montrer(id); $('arret').hidden = true; majRetour();
+}
+function reculer() {
+  const avant = pile.pop(); if (!avant) return;
+  courant = avant; montrer(avant); majRetour();
+  marque(avant === 'verdict' ? 'verdict:' + $('verdict-carte').dataset.issue : (avant === 'charte' && charteLue) ? 'charte-lue' : avant);
+}
+function remettreAZero() {
+  $('etapes').replaceChildren(); for (const k of Object.keys(lignes)) delete lignes[k];
+  fait = 0; $('install-barre').style.width = '0%'; $('install-texte').textContent = 'Installation en cours…';
+}
+function afficherErreur(texte) { travail = null; $('erreur-texte').textContent = String(texte); aller('erreur', { remplacer: true }); marque('erreur'); }
+listen('fitra-etape', (e) => {
+  const ev = e.payload;
+  if (phase === 'mesure') { $('mesure-texte').textContent = ev.texte; $('mesure-barre').style.width = Math.round(ev.fraction * 100) + '%'; return; }
+  const li = ligne(ev.etape);
+  if (ev.etat === 'progres') { li.className = 'debut'; li.dataset.p = Math.round(ev.fraction * 100); return; }
+  li.className = ev.etat;
+  if (ev.etat === 'fait' || ev.etat === 'saute') { fait = Object.values(lignes).filter(l => l.className === 'fait' || l.className === 'saute').length; $('install-barre').style.width = Math.min(100, Math.round(fait * 100 / TOTAL)) + '%'; }
+  $('install-texte').textContent = ev.texte;
+});
+listen('fitra-pret', () => { travail = null; aller('fini', { remplacer: true }); marque('pret'); });
+listen('fitra-erreur', (e) => { if (travail) afficherErreur(e.payload); });
+
+let CHARTE = null, langue = 'fr', charteLue = null;
+async function chargerCharte() {
+  if (!CHARTE) CHARTE = await (await fetch('premier-lancement.json')).json();
+  return CHARTE;
+}
+function enLigne(parent, s) {
+  const rx = /\*\*([^*]+)\*\*|\*([^*]+)\*|\[([^\]]+)\]\(([^)\s]+)\)/g;
+  let i = 0, m;
+  while ((m = rx.exec(s))) {
+    if (m.index > i) parent.append(s.slice(i, m.index));
+    const e = document.createElement(m[1] !== undefined ? 'strong' : m[2] !== undefined ? 'em' : 'span');
+    e.textContent = m[1] ?? m[2] ?? m[3];
+    parent.append(e); i = rx.lastIndex;
+  }
+  if (i < s.length) parent.append(s.slice(i));
+}
+function rendreMarkdown(texte) {
+  const f = document.createDocumentFragment();
+  let liste = null, cite = null, para = [];
+  const fermer = () => { if (para.length) { const p = document.createElement('p'); enLigne(p, para.join(' ')); (cite || f).append(p); para = []; } };
+  for (const brute of texte.replace(/\r/g, '').split('\n')) {
+    let l = brute, dansCite = false;
+    if (l.startsWith('>')) { dansCite = true; l = l.replace(/^> ?/, ''); }
+    if (!dansCite && cite) { fermer(); liste = null; cite = null; }
+    if (dansCite && !cite) { fermer(); liste = null; cite = document.createElement('blockquote'); f.append(cite); }
+    const cible = cite || f;
+    let m;
+    if (!l.trim()) { fermer(); liste = null; continue; }
+    if ((m = l.match(/^(#{1,3}) (.*)$/))) { fermer(); liste = null; const h = document.createElement('h' + (m[1].length + 1)); enLigne(h, m[2]); cible.append(h); continue; }
+    if (l.trim() === '---') { fermer(); liste = null; cible.append(document.createElement('hr')); continue; }
+    if ((m = l.match(/^(\d+)\. (.*)$/)) || (m = l.match(/^()- (.*)$/))) {
+      fermer();
+      const balise = m[1] !== '' ? 'OL' : 'UL';
+      if (!liste || liste.tagName !== balise) { liste = document.createElement(balise.toLowerCase()); if (balise === 'OL') liste.start = Number(m[1]); cible.append(liste); }
+      const li = document.createElement('li'); enLigne(li, m[2]); liste.append(li); continue;
+    }
+    liste = null; para.push(l.trim());
+  }
+  fermer();
+  return f;
+}
+async function lireCharte() {
+  const t = CHARTE.langues[langue];
+  charteLue = null; $('engage').disabled = true; $('charte-reessayer').hidden = true; $('charte-en-ligne').hidden = true;
+  $('charte-texte').replaceChildren(); $('charte-etat').hidden = false; $('charte-etat').textContent = t.charte_chargement;
+  const demandee = langue;
+  let r;
+  try { r = await invoke('charte_lire', { langue: demandee }); } catch (e) { r = { ok: false, raison: 'hors_ligne', detail: String(e) }; }
+  if (demandee !== langue) return;
+  if (r.ok) {
+    charteLue = r; $('charte-texte').replaceChildren(rendreMarkdown(r.texte));
+    $('charte-etat').hidden = true; $('charte-en-ligne').hidden = false; $('engage').disabled = false; marque('charte-lue');
+  } else {
+    $('charte-etat').textContent = r.raison === 'hors_ligne' ? t.charte_hors_ligne : t.charte_changee;
+    $('charte-reessayer').hidden = r.raison !== 'hors_ligne'; marque('charte-' + r.raison);
+  }
+}
+function langueInitiale() {
+  const demandee = params.get('langue') || (navigator.language || 'fr').slice(0, 2);
+  return CHARTE.langues[demandee] ? demandee : 'fr';
+}
+function appliquerLangue() {
+  const t = CHARTE.langues[langue];
+  document.documentElement.lang = langue; document.documentElement.dir = t.dir;
+  $('titre').textContent = t.accueil_titre;
+  $('majeur-titre').textContent = t.majeur_titre; $('majeur-texte').textContent = t.majeur_texte;
+  $('majeur-libelle').textContent = t.majeur_case;
+  $('majeur-continuer').textContent = t.majeur_continuer; $('majeur-quitter').textContent = t.majeur_quitter;
+  $('charte-titre').textContent = t.charte_titre;
+  $('charte-reessayer').textContent = t.reessayer; $('charte-en-ligne').textContent = t.lire_en_ligne;
+  $('engage').textContent = t.engage; $('refuse').textContent = t.refuse;
+  $('refus-texte').textContent = t.refus_texte; $('refus-quitter').textContent = t.majeur_quitter;
+  $('retour').textContent = t.retour; $('arret-question').textContent = t.arret_question; $('arret-detail').textContent = t.arret_detail;
+  $('arret-oui').textContent = t.arreter; $('arret-non').textContent = t.continuer;
+  for (const zone of ['langues-majeur', 'langues-charte']) {
+    $(zone).replaceChildren(...Object.keys(CHARTE.langues).map(l => {
+      const b = document.createElement('button'); b.className = 'secondaire' + (l === langue ? ' actif' : ''); b.textContent = CHARTE.langues[l].nom;
+      b.onclick = () => { langue = l; appliquerLangue(); if (!$('charte').hidden) lireCharte(); }; return b;
+    }));
+  }
+}
+async function ouvrirMajeur() {
+  await chargerCharte();
+  aller('majeur'); marque('majeur');
+}
+$('majeur-case').onchange = () => { $('majeur-continuer').disabled = !$('majeur-case').checked; };
+$('majeur-continuer').onclick = () => {
+  if (!$('majeur-case').checked) return;
+  aller('charte');
+  if (charteLue && charteLue.langue === langue) marque('charte-lue');
+  else { marque('charte'); lireCharte(); }
+};
+$('charte-reessayer').onclick = () => lireCharte();
+$('charte-en-ligne').onclick = () => invoke('charte_ouvrir_en_ligne', { langue }).catch(() => {});
+$('majeur-quitter').onclick = () => invoke('quitter_fitra');
+$('refuse').onclick = () => { aller('refus'); marque('refus'); };
+$('refus-quitter').onclick = () => invoke('quitter_fitra');
+$('engage').onclick = async () => {
+  $('charte-erreur').textContent = '';
+  if (!charteLue || charteLue.langue !== langue) return;
+  try {
+    await invoke('accepter_premier_lancement', { majeur: $('majeur-case').checked, charte: true, langue });
+    etat.acceptation = true;
+    if (etat.installe) { await invoke('cockpit_demarrer'); etat = await invoke('installation_etat'); afficherInstalle(); }
+    else await commencer();
+  } catch (e) { $('charte-erreur').textContent = String(e); marque('charte-erreur'); }
+};
+
+async function commencer() {
+  const moi = ++session; travail = 'mesure';
+  $('mesure-texte').textContent = 'Je prépare l\'outil de mesure…'; $('mesure-barre').style.width = '0%';
+  aller('mesure'); marque('mesure'); phase = 'mesure';
+  try {
+    await invoke('mesure_preparer');
+    if (moi !== session) return;
+    $('mesure-texte').textContent = 'Je mesure ta machine…';
+    const r = await invoke('examen_lancer');
+    if (moi !== session) return;
+    const v = r.verdict;
+    travail = null;
+    $('verdict-titre').textContent = v.titre; $('verdict-texte').textContent = v.texte;
+    $('verdict-carte').dataset.issue = v.issue;
+    aller('verdict', { remplacer: true }); marque('verdict:' + v.issue);
+    $('prenom').hidden = v.issue !== 'local'; $('fermer-verdict').hidden = v.issue === 'local';
+    if (AUTO && v.issue === 'local') { $('prenom-champ').value = AUTO; $('installer').click(); }
+  } catch (e) { if (moi === session) afficherErreur(e); }
+}
+$('commencer').onclick = async () => {
+  etat = await invoke('installation_etat');
+  if (etat.acceptation) return commencer();
+  await ouvrirMajeur();
+};
+$('reessayer').onclick = () => { aller('accueil', { racine: true }); marque('accueil'); };
+$('fermer-verdict').onclick = () => invoke('fermer_installateur');
+$('installer').onclick = async () => {
+  const prenom = $('prenom-champ').value.trim();
+  if (!prenom) { $('prenom-erreur').textContent = 'Il me faut ton prénom.'; return; }
+  $('prenom-erreur').textContent = '';
+  const moi = ++session; travail = 'installation';
+  remettreAZero(); phase = 'installation'; aller('installation'); marque('installation');
+  try { await invoke('installer_lancer', { createur: prenom, nom: '' }); }
+  catch (e) { if (moi === session) afficherErreur(e); }
+};
+
+$('retour').onclick = () => { if (travail) { $('arret').hidden = false; $('arret-non').focus(); } else reculer(); };
+$('arret-non').onclick = () => { $('arret').hidden = true; };
+$('arret-oui').onclick = async () => {
+  const boutons = [$('arret-oui'), $('arret-non'), $('retour')];
+  boutons.forEach(b => { b.disabled = true; });
+  $('arret-question').textContent = CHARTE.langues[langue].arret_en_cours; $('arret-detail').textContent = '';
+  session++; travail = null;
+  let r;
+  try { r = await invoke('installation_arreter'); }
+  catch (e) { boutons.forEach(b => { b.disabled = false; }); appliquerLangue(); afficherErreur(e); return; }
+  boutons.forEach(b => { b.disabled = false; }); appliquerLangue(); $('arret').hidden = true;
+  if (!r.arretee) return;
+  remettreAZero(); reculer();
+};
+function afficherInstalle() {
+  aller('installe', { racine: true }); marque('installe');
+  if (!etat.port) { $('installe-texte').textContent = 'Fitra est installé, mais son cockpit ne tourne pas' + (etat.erreur ? ' : ' + etat.erreur : '.') + ' Ferme puis rouvre Fitra ; si ça persiste, réinstalle-le.'; marque('installe-sans-cockpit'); return; }
+  if (etat.trousseau && !etat.trousseau.pret) {
+    const detail = String(etat.trousseau.detail || 'le trousseau n\'est pas prêt');
+    $('installe-texte').textContent = 'Fitra est installé et son cockpit tourne. Attention : ' + detail + ' ; brancher ChatGPT, OpenRouter ou une clé ne marchera pas tant que ce n\'est pas réglé. Ferme puis rouvre Fitra pour réessayer.';
+    marque('installe-sans-trousseau');
+  }
+}
+
+const modeChoisi = () => document.querySelector('input[name="des-mode"]:checked').value;
+function majDesinstaller() {
+  const tout = modeChoisi() === 'tout';
+  $('confirmation-tout').hidden = !tout;
+  $('confirmer-desinstaller').textContent = tout ? 'Tout effacer' : 'Désinstaller en gardant ma mémoire';
+  $('confirmer-desinstaller').disabled = tout && !$('nom-confirme').value.trim();
+}
+document.querySelectorAll('input[name="des-mode"]').forEach(r => { r.onchange = majDesinstaller; });
+$('nom-confirme').oninput = majDesinstaller;
+async function ouvrirDesinstaller() {
+  const e = await invoke('desinstaller_etat');
+  $('nom-a-taper').textContent = e.nom_a_taper;
+  if (params.get('choix') === 'tout') $('mode-tout').click();
+  aller('desinstaller', { racine: true }); marque('desinstaller'); majDesinstaller();
+}
+$('confirmer-desinstaller').onclick = async () => {
+  const mode = modeChoisi(), nomTape = $('nom-confirme').value;
+  try {
+    const r = await invoke('desinstaller_lancer', { mode: mode, nomTape: nomTape });
+    const reste = r.restes.length ? ' Il reste : ' + r.restes.join(', ') : '';
+    const cles = (r.secrets_retires && r.secrets_retires.length) ? ' Ta clé d\'API a été retirée : elle sera à redonner.' : '';
+    $('desinstaller-texte').textContent = r.memoire_gardee
+      ? 'Fitra est désinstallé. Sa mémoire reste sur ce Mac : réinstalle Fitra pour la retrouver.' + cles + reste
+      : (r.restes.length ? 'Il reste : ' + r.restes.join(', ') : 'Fitra est supprimé : il ne reste que l\'appli.');
+    marque('desinstalle:' + (r.restes.length ? 'restes' : (r.memoire_gardee ? 'gardee' : 'propre')));
+  } catch (e) { $('desinstaller-texte').textContent = String(e); marque('desinstalle:erreur'); }
+};
+$('annuler-desinstaller').onclick = () => invoke('fermer_installateur');
+
+(async () => {
+  const mode = params.get('mode');
+  if (mode === 'desinstaller') { await ouvrirDesinstaller(); return; }
+  await chargerCharte(); langue = langueInitiale(); appliquerLangue();
+  etat = await invoke('installation_etat');
+  const ecran = params.get('ecran');
+  if (ecran === 'majeur' || ecran === 'charte') {
+    await ouvrirMajeur();
+    if (ecran === 'charte') { aller('charte'); marque('charte'); await lireCharte(); if (params.get('fin')) window.scrollTo(0, document.body.scrollHeight); }
+    return;
+  }
+  if (etat.installe && etat.acceptation) { afficherInstalle(); return; }
+  if (etat.installe && !etat.acceptation) {
+    await ouvrirMajeur();
+  } else {
+    aller('accueil', { racine: true }); marque('accueil');
+    if (etat.memoire_gardee) {
+      $('memoire-attend').textContent = 'Une mémoire gardée t\'attend' + (etat.memoire_gardee.nom_ia ? ' (' + etat.memoire_gardee.nom_ia + ')' : '') + ' : l\'installation la reprend telle quelle.' + ((etat.memoire_gardee.secrets_retires || []).length ? ' Ta clé d\'API est à redonner.' : '');
+      $('memoire-attend').hidden = false; marque('accueil-memoire-gardee');
+    }
+  }
+  if (AUTO) {
+    if (!etat.acceptation) {
+      if ($('majeur').hidden) await ouvrirMajeur();
+      $('majeur-case').click(); $('majeur-continuer').click(); $('engage').click();
+    } else { $('commencer').click(); }
+  }
+})();
+</script></html>

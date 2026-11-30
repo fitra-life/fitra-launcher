@@ -1,0 +1,22 @@
+{
+  "notes": [
+    "Ce que wsl.exe dit quand la virtualisation manque, ou quand un redemarrage est demande. Lu par installer-fitra.ps1 (operateur -match, insensible a la casse) ET par les tests Node (RegExp, option i) : donc des motifs simples, sans (?i), sans lookbehind. Le point remplace une apostrophe ou une espace insecable.",
+    "Preuve reelle : seul le code HCS_E_HYPERV_NOT_INSTALLED a ete vu sur une vraie machine (la VM Windows 10 d'essai). Les textes francais et anglais ci-dessous sont reconstitues de la documentation de Microsoft : a remplacer par la sortie copiee de la VM (plan-preuves-windows.md, P-VIRT)."
+  ],
+  "virtualisation": [
+    "HCS_E_HYPERV_NOT_INSTALLED",
+    "0x80370102",
+    "virtualisation n.est pas activ",
+    "virtualization is not enabled",
+    "ensure virtualization is enabled",
+    "Plateforme (d.ordinateur|de machine) virtuel",
+    "Virtual Machine Platform"
+  ],
+  "redemarrage": [
+    "0x80070bc2",
+    "ne prendront effet qu.apr.s",
+    "will not be effective until the system is rebooted",
+    "red.marrage (est )?(n.cessaire|requis)",
+    "restart is required"
+  ]
+}

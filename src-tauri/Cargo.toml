@@ -1,0 +1,47 @@
+[package]
+name = "fitra-logiciel"
+version = "0.1.2"
+edition = "2021"
+description = "Preuve 1 du lot 2 : l'enveloppe Tauri de Fitra (Mac arm64, non signee)"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+minisign-verify = "0.2"
+sha2 = "0.10"
+semver = "1"
+libc = "0.2"
+
+# Windows SEULEMENT (jamais compile pour macOS) : l'arret d'un arbre de processus par un objet Job, la lecture du chemin d'un PID,
+# la console. La version 0.61 est deja dans Cargo.lock (tauri, tokio, tray-icon la tirent) : aucun paquet de plus.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Threading"] }
+
+[dev-dependencies]
+minisign = "0.7"
+tempfile = "3"
+
+[lib]
+name = "fitra_logiciel"
+path = "src/lib.rs"
+
+[[bin]]
+name = "fitra-logiciel"
+path = "src/main.rs"
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]
+# Les crochets d'ESSAI (variables FITRA_*, options --support/--sources/--sans-examen, faux cockpit) : compiles SEULEMENT avec cette
+# fonctionnalite. La Release n'en veut pas (scripts/verifier-release.sh le prouve sur le binaire).
+essai = []
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"

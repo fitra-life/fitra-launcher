@@ -1,0 +1,25 @@
+version = 1
+
+[[annotations]]
+path = "**"
+precedence = "closest"
+SPDX-FileCopyrightText = "2026 the Fitra authors"
+SPDX-License-Identifier = "Apache-2.0"
+
+[[annotations]]
+path = "src-tauri/windows/installer.nsi"
+precedence = "aggregate"
+SPDX-FileCopyrightText = ["Tauri Programme within The Commons Conservancy", "2026 the Fitra authors"]
+SPDX-License-Identifier = "Apache-2.0 OR MIT"
+
+[[annotations]]
+path = "ui/charte.json"
+precedence = "override"
+SPDX-FileCopyrightText = "2026 the Fitra authors"
+SPDX-License-Identifier = "CC-BY-ND-4.0"
+
+[[annotations]]
+path = "src-tauri/icons/**"
+precedence = "override"
+SPDX-FileCopyrightText = "2026 the Fitra authors"
+SPDX-License-Identifier = "LicenseRef-Fitra-Logo"

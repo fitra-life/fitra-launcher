@@ -1,0 +1,27 @@
+# cargo-deny configuration: the licenses of the Rust crates built into the Windows launcher.
+#   cargo deny --manifest-path src-tauri/Cargo.toml --locked --config deny.toml check licenses
+# The check fails on any license that is not in `allow` below. There are no exceptions and no clarifications.
+
+[graph]
+# only the crates that are really built for the Windows setup
+targets = ["x86_64-pc-windows-msvc"]
+
+[licenses]
+# a license file is recognised only if it is very close to its SPDX text
+confidence-threshold = 0.93
+# Permissive licenses, public domain dedications, and MPL-2.0 (copyleft limited to its own files). No GPL, LGPL or AGPL.
+allow = [
+    "MIT", # permissive: keep the copyright and permission notice, done in THIRD-PARTY-LICENSES
+    "Apache-2.0", # permissive with a patent grant: the license of this repository
+    "Apache-2.0 WITH LLVM-exception", # Apache-2.0 with an exception that only removes notice duties for compiled code
+    "BSD-2-Clause", # permissive: keep the copyright notice and the license text in THIRD-PARTY-LICENSES
+    "BSD-3-Clause", # permissive like BSD-2-Clause, and the authors names are never used to endorse the launcher
+    "ISC", # permissive and functionally equivalent to MIT: notice kept in THIRD-PARTY-LICENSES
+    "Zlib", # permissive: altered versions are marked as such, no notice required in binaries
+    "Unicode-3.0", # permissive license of Unicode data (icu crates): its notice is kept in THIRD-PARTY-LICENSES
+    "MPL-2.0", # copyleft on the MPL files only, used unmodified: their source is on crates.io, said in THIRD-PARTY-LICENSES
+    "CC0-1.0", # public domain dedication with a fallback permissive license, no conditions
+    "Unlicense", # public domain dedication, no conditions at all
+    "0BSD", # permissive with no conditions, not even a notice
+    "BSL-1.0", # Boost Software License: permissive, no notice required in binaries
+]

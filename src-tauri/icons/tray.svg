@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="44" height="44" viewBox="0 0 44 44">
+  <!-- L'icone de la barre (une image « modele » : noire, la transparence fait la forme) : un disque et un anneau. -->
+  <circle cx="22" cy="22" r="10" fill="#000"/>
+  <circle cx="22" cy="22" r="15.5" fill="none" stroke="#000" stroke-width="5"/>
+</svg>

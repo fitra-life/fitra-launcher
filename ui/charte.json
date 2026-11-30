@@ -1,0 +1,23 @@
+{
+ "version": "1.0",
+ "provisoire": false,
+ "source": "fitra.life/charte 1.0",
+ "_note": "Metadonnees seules : l'appli n'embarque pas le texte de la charte, elle le LIT sur fitra.life (src-tauri/src/charte.rs) et compare son SHA-256 a celui-ci. Les textes de l'ecran sont dans premier-lancement.json.",
+ "langues": {
+  "fr": {
+   "url": "https://fitra.life/charte/1.0/fr.md",
+   "sha256": "591aee91e7f51742fa32cada2b999df95f3e9ac7bf4a1668b6ddcf63e61b1de4",
+   "page": "https://fitra.life/charte/"
+  },
+  "en": {
+   "url": "https://fitra.life/charte/1.0/en.md",
+   "sha256": "026df9eba8eb735de4962545e8c736e0f42c8b3dd7117113e8abd56a65873317",
+   "page": "https://fitra.life/en/charte/"
+  },
+  "ar": {
+   "url": "https://fitra.life/charte/1.0/ar.md",
+   "sha256": "b75bd68764f41f0354c18d686a3dab03e6083bfd96f0f57c038e9b1b0d794132",
+   "page": "https://fitra.life/ar/charte/"
+  }
+ }
+}

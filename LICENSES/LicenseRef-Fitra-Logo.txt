@@ -1,0 +1,7 @@
+The Fitra logo and the Fitra app icons (src-tauri/icons/)
+
+Copyright 2026 the Fitra authors. All rights reserved.
+
+These files are not licensed under the Apache License 2.0. "Fitra" and the Fitra logo are trademarks: see TRADEMARKS.md.
+You may keep them in an unmodified copy of this repository and in unmodified official builds. A modified version must use its
+own name and its own icons.
