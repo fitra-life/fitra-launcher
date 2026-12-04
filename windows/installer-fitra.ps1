@@ -363,7 +363,7 @@ function Installer-Paquet-Wsl {
   }
   $nom = Nom-Fichier $P.url
   $source = Chemin-Linux $fichier
-  Wsl @('-d', $NomDistro, '-u', $Utilisateur, '--cd', '~', '--exec', 'mkdir', '-p', '.fitra/telechargements') | Out-Null
+  Wsl @('-d', $NomDistro, '-u', $Utilisateur, '--cd', '~', '--exec', 'mkdir', '-p', '.fitra/telechargements') -Delai $DelaiWsl | Out-Null
   $c = Wsl @('-d', $NomDistro, '-u', $Utilisateur, '--cd', '~', '--exec', 'cp', '-f', $source, ('.fitra/telechargements/' + $nom))
   if ($c.Code -ne 0) { throw "Copie de $nom dans la distribution : code $($c.Code) : $($c.Sortie)" }
   $s = Wsl @('-d', $NomDistro, '-u', $Utilisateur, '--cd', '~', '--exec', 'sha256sum', ('.fitra/telechargements/' + $nom))
@@ -391,7 +391,7 @@ function Fonction-Etat {
 function Fonctions-Pretes {
   $etat = Fonction-Etat
   if ($etat -ne 'inconnue' -and $etat -ne 'Enabled') { return $false }
-  $v = Wsl @('--version')
+  $v = Wsl @('--version') -Delai $DelaiWsl
   return ($v.Code -eq 0)
 }
 
@@ -494,18 +494,18 @@ function Wslconfig-Conforme {
 }
 
 function Appliquer-Wslconfig {
-  $r = Wsl @('--list', '--running', '--quiet')
+  $r = Wsl @('--list', '--running', '--quiet') -Delai $DelaiWsl
   $lignes = @($r.Sortie -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
   $enMarche = @((Distros-Connues) | Where-Object { $lignes -contains $_ })
   $autres = @($enMarche | Where-Object { $_ -ne $NomDistro })
   if ($autres.Count -gt 0) {
     Sortir $Code.AutreWslEnMarche ('Une autre distribution WSL tourne (' + ($autres -join ', ') + ') : ferme-la, puis relance ce programme. Je ne coupe pas WSL sous elle.')
   }
-  if ($enMarche.Count -gt 0) { Wsl @('--shutdown') | Out-Null; Start-Sleep -Seconds 8 }
+  if ($enMarche.Count -gt 0) { Wsl @('--shutdown') -Delai $DelaiWsl | Out-Null; Start-Sleep -Seconds 8 }
 }
 
 function Reseau-Distro-Present {
-  $r = Wsl @('-d', $NomDistro, '-u', 'root', '--exec', 'sh', '-c', 'ip route show default | grep -q .')
+  $r = Wsl @('-d', $NomDistro, '-u', 'root', '--exec', 'sh', '-c', 'ip route show default | grep -q .') -Delai $DelaiWsl
   return ($r.Code -eq 0)
 }
 
@@ -521,7 +521,7 @@ function Assurer-Reseau-Wsl {
     $e.parametres['reseau_repli'] = 'nat'
     Ecrire-Etat $e
     Appliquer-Wslconfig
-    $r = Wsl @('-d', $NomDistro, '--exec', '/bin/true')
+    $r = Wsl @('-d', $NomDistro, '--exec', '/bin/true') -Delai $DelaiWsl
     if ($r.Code -ne 0) { Traiter-Erreur-Wsl $r 'redemarrage de la distribution en NAT' }
     if (Reseau-Distro-Present) { Journal 'Le reseau de WSL est en NAT : la distribution a le reseau.'; return }
   }
@@ -587,17 +587,27 @@ function Assurer-Garde {
   if (-not (Garde-En-Marche)) { throw "La garde de WSL ne demarre pas : sans elle, la distribution s'arrete et le cockpit avec elle." }
 }
 
+function Adresse-Cockpit-Vm {
+  param([string]$Modele, [int]$Port)
+  $sortie = [string](Dans-Distro '/bin/ip -4 -o addr show dev eth0' -Delai $DelaiWsl).Sortie
+  if ($sortie -notmatch '(?m)^\d+:\s+eth0\s+inet\s+(\d{1,3}(\.\d{1,3}){3})/') { return '' }
+  $ip = $Matches[1]
+  if ($ip.StartsWith('127.') -or $ip.StartsWith('0.')) { return '' }
+  if (-not $Modele.Contains('127.0.0.1')) { return '' }
+  return $Modele.Replace('127.0.0.1', $ip).Replace('{port}', [string]$Port)
+}
+
 function Diagnostiquer-Cockpit {
   param([string]$Url, [string]$Services)
-  try { Journal ('Distributions en marche : ' + ((Wsl @('--list', '--running', '--quiet')).Sortie -replace "`r?`n", ' ')) } catch { }
+  try { Journal ('Distributions en marche : ' + ((Wsl @('--list', '--running', '--quiet') -Delai $DelaiWsl).Sortie -replace "`r?`n", ' ')) } catch { }
   try { Journal ('Garde de WSL en marche : ' + [string](Garde-En-Marche)) } catch { }
   try {
     $i = Get-ScheduledTask -TaskName $TachesNoms.Garder -ErrorAction Stop | Get-ScheduledTaskInfo
     Journal ('Tache ' + $TachesNoms.Garder + ' : dernier resultat ' + $i.LastTaskResult + ', dernier lancement ' + $i.LastRunTime)
   } catch { }
-  try { foreach ($l in ((Dans-Distro 'ss -ltn').Sortie -split "`n")) { if ($l.Trim()) { Journal-Brut $l.Trim() } } } catch { }
-  try { foreach ($l in ((Dans-Distro ('systemctl --user --no-pager --lines=8 status ' + $Services)).Sortie -split "`n")) { if ($l.Trim()) { Journal-Brut $l.Trim() } } } catch { }
-  try { Journal ('Le cockpit vu depuis Linux : HTTP ' + (Dans-Distro ("curl -s -o /dev/null -w '%{http_code}' --max-time 5 '" + $Url + "'")).Sortie.Trim()) } catch { }
+  try { foreach ($l in ((Dans-Distro 'ss -ltn' -Delai $DelaiWsl).Sortie -split "`n")) { if ($l.Trim()) { Journal-Brut $l.Trim() } } } catch { }
+  try { foreach ($l in ((Dans-Distro ('systemctl --user --no-pager --lines=8 status ' + $Services) -Delai $DelaiWsl).Sortie -split "`n")) { if ($l.Trim()) { Journal-Brut $l.Trim() } } } catch { }
+  try { Journal ('Le cockpit vu depuis Linux : HTTP ' + (Dans-Distro ("curl -s -o /dev/null -w '%{http_code}' --max-time 5 '" + $Url + "'") -Delai $DelaiWsl).Sortie.Trim()) } catch { }
 }
 
 function Ecrire-Vbs {
@@ -698,15 +708,19 @@ function Verifier-Installation {
   }
   Assurer-Garde
   $url = $T.adresses.cockpit.Replace('{port}', [string]$Ports.cockpit)
+  if ($Machine.reseau -eq 'nat') {
+    $url = Adresse-Cockpit-Vm $T.adresses.cockpit ([int]$Ports.cockpit)
+    if (-not $url) { Sortir $Code.Erreur "L'adresse de la VM (eth0) est illisible depuis Windows : le cockpit ne peut pas etre joint (journal : $($D.Journal))." }
+  }
   if (-not (Attendre-Http $url 90)) { Diagnostiquer-Cockpit $url (@($T.wsl.services) -join ' '); Sortir $Code.Erreur "Le cockpit ne repond pas apres 90 secondes : regarde le journal ($($D.Journal))." }
   Journal 'Le cockpit repond.'
   if ($Machine.coeur -eq 'local') {
     $local = $T.adresses.ollama_depuis_wsl.Replace('{hote}', (Hote-Ollama $Machine.reseau)).Replace('{port}', [string]$Ports.ollama)
     if (-not (Attendre-Http $local 30)) { Sortir $Code.Erreur 'Ollama ne repond pas sur ce PC.' }
-    $hote = (Dans-Distro 'fitra-hote-windows').Sortie.Trim()
+    $hote = (Dans-Distro 'fitra-hote-windows' -Delai $DelaiWsl).Sortie.Trim()
     if ($hote -notmatch '^[0-9.]{7,15}$') { Sortir $Code.Erreur "L'adresse de Windows vue depuis Linux est illisible : $hote" }
     $u = $T.adresses.ollama_depuis_wsl.Replace('{hote}', $hote).Replace('{port}', [string]$Ports.ollama)
-    $r = Dans-Distro ("curl -fsS --max-time 8 '" + $u + "' > /dev/null")
+    $r = Dans-Distro ("curl -fsS --max-time 8 '" + $u + "' > /dev/null") -Delai $DelaiWsl
     if ($r.Code -ne 0) { Sortir $Code.Erreur "Ollama n'est pas joignable depuis Linux (adresse $hote, port $($Ports.ollama)) : le reseau de WSL ou le pare-feu bloque." }
     Journal 'Ollama est joignable depuis Linux.'
   }
@@ -819,20 +833,20 @@ Etape-Fitra 'distribution' 'wsl' 'La distribution Linux de Fitra (importee, sans
   $conf = "printf '[boot]\nsystemd=true\n\n[user]\ndefault=$Utilisateur\n\n[interop]\nappendWindowsPath=false\n' > /etc/wsl.conf"
   $u = Wsl @('-d', $NomDistro, '-u', 'root', '--exec', 'sh', '-c', ("id $Utilisateur >/dev/null 2>&1 || useradd -m -s /bin/bash $Utilisateur; " + $conf + "; echo fitra > $Marqueur"))
   if ($u.Code -ne 0) { Traiter-Erreur-Wsl $u 'configuration de la distribution' }
-  Wsl @('--terminate', $NomDistro) | Out-Null
+  Wsl @('--terminate', $NomDistro) -Delai $DelaiWsl | Out-Null
   $derniere = Derniere-Sauvegarde
   if ($derniere) { Restaurer-Donnees $derniere }
 }
 
 Etape-Fitra 'demarrage-wsl' 'wsl' 'Demarrer la distribution et mesurer systemd' -Deja {
-  $r = Wsl @('-d', $NomDistro, '--exec', '/bin/true')
+  $r = Wsl @('-d', $NomDistro, '--exec', '/bin/true') -Delai $DelaiWsl
   return ($r.Code -eq 0 -and (Lire-Etat).ContainsKey('systemd'))
 } -Faire {
-  $r = Wsl @('-d', $NomDistro, '--exec', '/bin/true')
+  $r = Wsl @('-d', $NomDistro, '--exec', '/bin/true') -Delai $DelaiWsl
   if ($r.Code -ne 0) { Traiter-Erreur-Wsl $r 'demarrage de la distribution' }
   $present = $false
   for ($i = 0; $i -lt 20; $i++) {
-    $s = Wsl @('-d', $NomDistro, '-u', 'root', '--exec', 'test', '-d', '/run/systemd/system')
+    $s = Wsl @('-d', $NomDistro, '-u', 'root', '--exec', 'test', '-d', '/run/systemd/system') -Delai $DelaiWsl
     if ($s.Code -eq 0) { $present = $true; break }
     Start-Sleep -Seconds 1
   }
@@ -849,7 +863,7 @@ $versionCode = $Table.version_code
 $LinuxLance = $false
 function Etape-Linux {
   Etape-Fitra 'linux' 'programmes' 'Fitra dans la distribution : programmes verifies, code, installateur Linux' -Deja {
-    $r = Dans-Distro ("test -f ~/.fitra/linux-$versionCode.ok")
+    $r = Dans-Distro ("test -f ~/.fitra/linux-$versionCode.ok") -Delai $DelaiWsl
     return ($r.Code -eq 0)
   } -Faire {
     $script:LinuxLance = $true
@@ -858,7 +872,7 @@ function Etape-Linux {
     Installer-Paquet-Wsl $Table (Paquet $Table 'minisign-linux')
     foreach ($p in @($Table.paquets | Where-Object { $_.cote -eq 'wsl' -and $_.id -ne 'minisign-linux' })) { Installer-Paquet-Wsl $Table $p }
     $nodePaquet = @($Table.paquets | Where-Object { $_.id -eq 'node' })[0]
-    $essaiNode = Dans-Distro ('~/.fitra/' + $nodePaquet.dest + '/bin/node --version')
+    $essaiNode = Dans-Distro ('~/.fitra/' + $nodePaquet.dest + '/bin/node --version') -Delai $DelaiWsl
     if ($essaiNode.Code -ne 0) { Sortir $Code.Erreur "Node ne demarre pas dans la distribution (code $($essaiNode.Code)) : $($essaiNode.Sortie.Trim())" }
     Journal ('Node demarre dans la distribution : ' + $essaiNode.Sortie.Trim())
 
@@ -880,10 +894,10 @@ DBUS_SESSION_BUS_ADDRESS=unix:path=$XDG_RUNTIME_DIR/bus
 export XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS
 '@
     Ecrire-Fichier-Distro 'session.sh' $session '/etc/profile.d/fitra-session.sh' '0644'
-    $linger = Wsl @('-d', $NomDistro, '-u', 'root', '--exec', 'loginctl', 'enable-linger', $Utilisateur)
+    $linger = Wsl @('-d', $NomDistro, '-u', 'root', '--exec', 'loginctl', 'enable-linger', $Utilisateur) -Delai $DelaiWsl
     if ($linger.Code -ne 0 -and (Lire-Etat).systemd) { throw "loginctl enable-linger $Utilisateur : code $($linger.Code) : $($linger.Sortie)" }
     for ($n = 0; $n -lt 20; $n++) {
-      if ((Dans-Distro 'systemctl --user show-environment > /dev/null 2>&1').Code -eq 0) { break }
+      if ((Dans-Distro 'systemctl --user show-environment > /dev/null 2>&1' -Delai $DelaiWsl).Code -eq 0) { break }
       Start-Sleep -Seconds 1
     }
 
@@ -896,7 +910,7 @@ export XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS
     Ecarter-Filtre-Illisible $Table
     $i = Dans-Distro ('cd ~/.fitra/code && env ' + ($variables -join ' ') + " bash '" + $Table.wsl.installateur_linux + "'") -Afficher
     if ($i.Code -ne 0) { throw "L'installateur Linux s'est arrete (code $($i.Code)) : lis les lignes au-dessus, puis relance." }
-    Dans-Distro ("touch ~/.fitra/linux-$versionCode.ok") | Out-Null
+    Dans-Distro ("touch ~/.fitra/linux-$versionCode.ok") -Delai $DelaiWsl | Out-Null
     $e = Lire-Etat
     $e['code_version'] = $versionCode
     Ecrire-Etat $e
@@ -908,7 +922,7 @@ if (-not $LinuxLance) {
   $etatRelance = Juger-Filtre $Table
   if ($etatRelance -ne 'bon') {
     Journal "[filtre] le juge du dictionnaire du filtre d'identite dit $etatRelance : je le refais une fois, par l'installateur Linux comme a l'installation." 'ATTENTION'
-    Dans-Distro ('rm -f ~/.fitra/linux-' + $versionCode + '.ok') | Out-Null
+    Dans-Distro ('rm -f ~/.fitra/linux-' + $versionCode + '.ok') -Delai $DelaiWsl | Out-Null
     Etape-Linux
   }
 }

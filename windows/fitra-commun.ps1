@@ -34,6 +34,7 @@ $Code = @{
 $NomDistro = 'Fitra'
 $Utilisateur = 'fitra'
 $Marqueur = '/etc/fitra-distro'
+$JetonWsl = '.config/fitra-jeton'
 $TachesNoms = @{ Garder = 'Fitra - garder WSL'; Ollama = 'Fitra - Ollama'; Reprise = 'Fitra - reprise installation' }
 $RegleFeu = 'Fitra - Ollama depuis WSL'
 
@@ -169,8 +170,39 @@ function Sortir {
   exit $Numero
 }
 
+$DelaiWsl = 300
+
+function Ligne-Arguments {
+  param([string[]]$Arguments)
+  $morceaux = foreach ($a in @($Arguments)) {
+    if ($a.Contains('"')) { throw "Executer : un guillemet double dans un argument ($a)" }
+    if ($a -eq '' -or $a -match '\s') { '"' + ($a -replace '(\\+)$', '$1$1') + '"' } else { $a }
+  }
+  return (@($morceaux) -join ' ')
+}
+
 function Executer {
-  param([string]$Exe, [string[]]$Arguments, [switch]$Afficher)
+  param([string]$Exe, [string[]]$Arguments, [switch]$Afficher, [int]$Delai = 0)
+  if ($Delai -gt 0) {
+    if ($Afficher) { throw 'Executer : -Delai ne va pas avec -Afficher.' }
+    $psi = New-Object System.Diagnostics.ProcessStartInfo($Exe, (Ligne-Arguments $Arguments))
+    $psi.UseShellExecute = $false
+    $psi.CreateNoWindow = $true
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = [Console]::OutputEncoding
+    $psi.StandardErrorEncoding = [Console]::OutputEncoding
+    $p = [System.Diagnostics.Process]::Start($psi)
+    $lu = $p.StandardOutput.ReadToEndAsync()
+    $luErr = $p.StandardError.ReadToEndAsync()
+    if (-not $p.WaitForExit($Delai * 1000)) {
+      try { $p.Kill() } catch { }
+      return [pscustomobject]@{ Code = -1; Sortie = ''; Expire = $true }
+    }
+    $p.WaitForExit()
+    $morceaux = @(([string]$lu.Result), ([string]$luErr.Result)) | ForEach-Object { (($_ -replace "`0", '') -replace "`r`n", "`n") -replace "`n$", '' } | Where-Object { $_ -ne '' }
+    return [pscustomobject]@{ Code = $p.ExitCode; Sortie = (@($morceaux) -join "`n"); Expire = $false }
+  }
   $ancien = $ErrorActionPreference
   $ErrorActionPreference = 'Continue'
   $lignes = New-Object System.Collections.ArrayList
@@ -183,21 +215,31 @@ function Executer {
     }
     $retour = $LASTEXITCODE
   } finally { $ErrorActionPreference = $ancien }
-  return [pscustomobject]@{ Code = $retour; Sortie = ($lignes -join "`n") }
+  return [pscustomobject]@{ Code = $retour; Sortie = ($lignes -join "`n"); Expire = $false }
+}
+
+function Wsl-Ne-Repond-Plus {
+  param([string[]]$Arguments, [int]$Delai)
+  $debut = (@($Arguments) | Select-Object -First 4) -join ' '
+  Journal "wsl.exe ne repond plus : aucune reponse en $Delai secondes ($debut ...), je l'ai arrete." 'ERREUR'
+  if (Get-Command Demander-Redemarrage -ErrorAction SilentlyContinue) { Demander-Redemarrage 'WSL ne repond plus' }
+  Sortir $Code.Erreur 'WSL ne repond plus : redemarre le PC, puis relance Fitra.'
 }
 
 function Wsl {
-  param([string[]]$Arguments, [switch]$Afficher)
-  return (Executer 'wsl.exe' $Arguments -Afficher:$Afficher)
+  param([string[]]$Arguments, [switch]$Afficher, [int]$Delai = 0)
+  $r = Executer 'wsl.exe' $Arguments -Afficher:$Afficher -Delai $Delai
+  if ($r.Expire) { Wsl-Ne-Repond-Plus $Arguments $Delai }
+  return $r
 }
 
 function Dans-Distro {
-  param([string]$Commande, [string]$Qui = $Utilisateur, [switch]$Afficher)
-  return (Wsl @('-d', $NomDistro, '-u', $Qui, '--exec', 'bash', '-lc', $Commande) -Afficher:$Afficher)
+  param([string]$Commande, [string]$Qui = $Utilisateur, [switch]$Afficher, [int]$Delai = 0)
+  return (Wsl @('-d', $NomDistro, '-u', $Qui, '--exec', 'bash', '-lc', $Commande) -Afficher:$Afficher -Delai $Delai)
 }
 
 function Distros-Connues {
-  $r = Wsl @('--list', '--quiet')
+  $r = Wsl @('--list', '--quiet') -Delai $DelaiWsl
   if ($r.Code -ne 0) { return @() }
   return @($r.Sortie -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 }
@@ -208,13 +250,13 @@ function Distro-Existe {
 
 function Distro-Est-La-Notre {
   if (-not (Distro-Existe)) { return $false }
-  $r = Wsl @('-d', $NomDistro, '-u', 'root', '--exec', 'test', '-f', $Marqueur)
+  $r = Wsl @('-d', $NomDistro, '-u', 'root', '--exec', 'test', '-f', $Marqueur) -Delai $DelaiWsl
   return ($r.Code -eq 0)
 }
 
 function Chemin-Linux {
   param([string]$Chemin)
-  $r = Wsl @('-d', $NomDistro, '-u', 'root', '--exec', 'wslpath', '-a', $Chemin)
+  $r = Wsl @('-d', $NomDistro, '-u', 'root', '--exec', 'wslpath', '-a', $Chemin) -Delai $DelaiWsl
   if ($r.Code -ne 0 -or -not $r.Sortie.Trim()) { throw "wslpath n'a pas su traduire : $Chemin" }
   return $r.Sortie.Trim()
 }
@@ -289,7 +331,7 @@ function Sauvegarder-Donnees {
   $cible = Chemin-Linux $tar
   $chemins = @($Table.sauvegarde.chemins_wsl)
   foreach ($c in $chemins) { if ($c -notmatch '^[A-Za-z0-9._/-]+$' -or $c -match '\.\.' -or $c.StartsWith('/')) { throw "Chemin de sauvegarde refuse : $c" } }
-  $commande = @('-d', $NomDistro, '-u', $Utilisateur, '--cd', '~', '--exec', 'tar', '-cf', $cible, '--ignore-failed-read') + $chemins
+  $commande = @('-d', $NomDistro, '-u', $Utilisateur, '--cd', '~', '--exec', 'tar', '-cf', $cible, '--ignore-failed-read', ('--exclude=' + $JetonWsl), ('--exclude=' + $JetonWsl + '/*')) + $chemins
   $r = Wsl $commande
   if ($r.Code -ne 0) { throw "La sauvegarde a echoue (tar, code $($r.Code)) : $($r.Sortie)" }
   $liste = Wsl @('-d', $NomDistro, '-u', $Utilisateur, '--exec', 'tar', '-tf', $cible)
@@ -319,7 +361,7 @@ function Restaurer-Donnees {
   param([string]$Dossier)
   $tar = Join-Path $Dossier 'donnees.tar'
   $source = Chemin-Linux $tar
-  $r = Wsl @('-d', $NomDistro, '-u', $Utilisateur, '--cd', '~', '--exec', 'tar', '-xf', $source)
+  $r = Wsl @('-d', $NomDistro, '-u', $Utilisateur, '--cd', '~', '--exec', 'tar', '-xf', $source, ('--exclude=' + $JetonWsl), ('--exclude=' + $JetonWsl + '/*'))
   if ($r.Code -ne 0) { throw "La restauration a echoue (tar, code $($r.Code)) : $($r.Sortie)" }
   Journal "Profil et memoire restaures depuis $Dossier"
 }
@@ -340,7 +382,7 @@ function Tache-Existe {
 }
 
 function Garde-En-Marche {
-  $r = Wsl @('-d', $NomDistro, '--exec', 'pgrep', '-f', '^/bin/sleep infinity$')
+  $r = Wsl @('-d', $NomDistro, '--exec', 'pgrep', '-f', '^/bin/sleep infinity$') -Delai $DelaiWsl
   return ($r.Code -eq 0)
 }
 

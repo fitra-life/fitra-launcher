@@ -236,13 +236,76 @@ fn etape_espace(e: &Entree) -> Result<(), ErreurInstall> {
     let Some(libre) = e.disque_libre_go else {
         return Err(ErreurInstall::Disque { libre_go: "inconnu".into(), requis_go: "?".into() });
     };
-    let total = e.table.total_octets() as f64;
-    let plus_gros = e.table.paquets.iter().map(|p| p.taille).max().unwrap_or(0) as f64;
+    // seulement ce qui MANQUE (une mise a niveau du code ne demande pas la place du modele deja pose) : archive + extraction
+    let d = e.dossiers;
+    let manquants: Vec<u64> = e.table.paquets.iter().filter(|p| !extraire::deja_extrait(&d.support.join(&p.dest), &p.sha256, p.verifie.as_deref())).map(|p| p.taille)
+        .chain(e.table.modele.iter().flat_map(|m| m.blobs.iter()).filter(|b| !fs::metadata(d.modeles().join("blobs").join(format!("sha256-{}", b.sha256))).map(|x| x.len() == b.taille).unwrap_or(false)).map(|b| b.taille))
+        .collect();
+    let total = manquants.iter().sum::<u64>() as f64;
+    let plus_gros = manquants.iter().copied().max().unwrap_or(0) as f64;
     let requis = (total + plus_gros) * 1.1 / 1e9;
     if libre < requis {
         return Err(ErreurInstall::Disque { libre_go: format!("{libre:.2}"), requis_go: format!("{requis:.2}") });
     }
     Ok(())
+}
+
+/// Le nombre de sauvegardes gardees : une mise a niveau qui echoue plusieurs fois (hors ligne) n'empile pas des copies de la memoire.
+pub const SAUVEGARDES_GARDEES: usize = 3;
+
+/// L'empreinte d'une table : tous ses paquets et blobs. Une sauvegarde par table suffit (les tentatives d'une meme mise a niveau ne
+/// recopient pas la memoire).
+pub fn cle_de_table(table: &Table) -> String {
+    use sha2::{Digest, Sha256};
+    let mut h = Sha256::new();
+    for p in &table.paquets {
+        h.update(format!("{}:{}\n", p.id, p.sha256));
+    }
+    for b in table.modele.iter().flat_map(|m| m.blobs.iter()) {
+        h.update(format!("blob:{}\n", b.sha256));
+    }
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Un nom de sauvegarde datee, tel que `sauvegarder_avant` le pose (`AAAAMMJJ-HHMMSS`, ou `-N`).
+fn nom_de_sauvegarde(n: &str) -> bool {
+    let (base, suite) = n.split_at(n.len().min(15));
+    base.len() == 15 && base.as_bytes()[8] == b'-' && base.bytes().enumerate().all(|(i, b)| i == 8 || b.is_ascii_digit()) && (suite.is_empty() || (suite.starts_with('-') && suite.len() > 1 && suite[1..].bytes().all(|b| b.is_ascii_digit())))
+}
+
+/// Les sauvegardes a nous, des plus anciennes aux plus recentes (date de modification ; jamais un lien).
+fn sauvegardes_a_nous(d: &Dossiers) -> Vec<PathBuf> {
+    let mut v: Vec<(std::time::SystemTime, PathBuf)> = fs::read_dir(d.sauvegardes())
+        .map(|it| {
+            it.flatten()
+                .filter(|e| nom_de_sauvegarde(&e.file_name().to_string_lossy()))
+                .filter_map(|e| fs::symlink_metadata(e.path()).ok().filter(|m| m.is_dir() && !m.file_type().is_symlink()).and_then(|m| m.modified().ok()).map(|t| (t, e.path())))
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v.into_iter().map(|(_, p)| p).collect()
+}
+
+/// Comme `sauvegarder_avant`, au plus UNE fois par table (la plus recente porte la cle : elle est rendue telle quelle), puis seules
+/// les `SAUVEGARDES_GARDEES` plus recentes sont gardees. On ne retire que des dossiers de sauvegarde a nous (nom date, jamais un lien).
+pub fn sauvegarder_pour(d: &Dossiers, cle: &str) -> Result<Option<PathBuf>, String> {
+    if let Some(derniere) = sauvegardes_a_nous(d).pop() {
+        if fs::read_to_string(derniere.join(".table")).map(|c| c.trim() == cle).unwrap_or(false) {
+            return Ok(Some(derniere));
+        }
+    }
+    let r = sauvegarder_avant(d)?;
+    if let Some(s) = &r {
+        fs::write(s.join(".table"), format!("{cle}\n")).map_err(|e| e.to_string())?;
+        let toutes = sauvegardes_a_nous(d);
+        for vieille in toutes.iter().take(toutes.len().saturating_sub(SAUVEGARDES_GARDEES)) {
+            if vieille != s && vieille.parent() == Some(d.sauvegardes().as_path()) {
+                let _ = fs::remove_dir_all(vieille);
+            }
+        }
+    }
+    Ok(r)
 }
 
 /// Copie datee de ce qui est irremplacable (profil, nom, dictionnaire, memoire) AVANT toute reinstallation.
@@ -443,6 +506,17 @@ fn etape_memoire(e: &Entree) -> Result<bool, ErreurInstall> {
     Ok(false)
 }
 
+/// Une installation existante doit-elle etre mise a NIVEAU de la table de CETTE appli (une mise a jour du logiciel apporte une table
+/// neuve : code, deps, programmes, modele) ? Vrai si un paquet n'est pas extrait a la somme de la table, si le code ou les deps poses
+/// dans la maison ne sont pas ceux de la table (`.fitra-code`, `.fitra-deps`), ou si un blob du modele manque. Au demarrage, l'appli
+/// rejoue alors `installer` (idempotent : il ne telecharge que ce qui a change) avant de lancer le cockpit.
+pub fn mise_a_niveau_requise(d: &Dossiers, table: &Table) -> bool {
+    let pose_a_la_table = |marque: &str, id: &str| table.paquet(id).map(|p| fs::read_to_string(d.maison().join(marque)).map(|s| s.trim() == p.sha256).unwrap_or(false)).unwrap_or(false);
+    let paquets_a_la_table = table.paquets.iter().all(|p| extraire::deja_extrait(&d.support.join(&p.dest), &p.sha256, p.verifie.as_deref()));
+    let modele_a_la_table = table.modele.as_ref().map(|m| m.blobs.iter().all(|b| fs::metadata(d.modeles().join("blobs").join(format!("sha256-{}", b.sha256))).map(|x| x.len() == b.taille).unwrap_or(false))).unwrap_or(true);
+    !(paquets_a_la_table && pose_a_la_table(".fitra-code", "code") && pose_a_la_table(".fitra-deps", "deps") && modele_a_la_table)
+}
+
 /// Avant l'examen : l'outil de mesure est un script Node, donc on installe d'abord le Node verifie (et seulement lui).
 #[cfg(unix)] pub fn preparer_outil_de_mesure(e: &Entree, rap: &dyn Fn(Evenement)) -> Result<(), ErreurInstall> {
     // la mesure ecrit le dossier et telecharge Node : elle n'est pas moins gardee que l'installation
@@ -508,7 +582,7 @@ fn etape_memoire(e: &Entree) -> Result<bool, ErreurInstall> {
     marquer(d, "arret", serde_json::Value::Null); // une relance efface le souvenir de l'arret precedent
 
     controle("sauvegarde")?;
-    sortie.sauvegarde = sauvegarder_avant(d).map_err(|x| echec("sauvegarde", ErreurInstall::Espace(x)))?;
+    sortie.sauvegarde = sauvegarder_pour(d, &cle_de_table(e.table)).map_err(|x| echec("sauvegarde", ErreurInstall::Espace(x)))?;
     match &sortie.sauvegarde {
         Some(s) => journal("sauvegarde", "fait", &format!("copie de ton profil et de ta memoire : {}", s.display()), 1.0),
         None => journal("sauvegarde", "saute", "premiere installation : rien a sauvegarder", 1.0),
@@ -658,6 +732,37 @@ json.dump({'nom': o.nom, 'createur': o.createur}, open(os.path.join(j, 'nom.json
         }
         let non = AtomicBool::new(false);
         installer(&Entree { dossiers: &d, table: &m.table, createur, nom_ia: "", disque_libre_go: libre, annuler: &non, home: m.racine.path() }, &|_| {})
+    }
+
+    #[test]
+    fn une_table_neuve_demande_une_mise_a_niveau_et_l_installation_la_fait_puis_plus_rien_et_temoin() {
+        let m = monde(true);
+        let d = Dossiers::nouveau(&m.support());
+        lancer(&m, "Yacine", Some(50.0)).unwrap();
+        assert!(!mise_a_niveau_requise(&d, &m.table), "temoin : tout est a la table de l'appli");
+        // la nouvelle appli apporte un autre paquet de code (une autre somme) : mise a niveau
+        let mut table = m.table.clone();
+        table.paquets.iter_mut().find(|p| p.id == "code").unwrap().sha256 = "ab".repeat(32);
+        assert!(mise_a_niveau_requise(&d, &table), "un autre code");
+        // le paquet extrait est bon mais le code pose dans la maison ne l'est pas (une mise a niveau coupee entre les deux)
+        fs::write(d.maison().join(".fitra-code"), "autre\n").unwrap();
+        assert!(mise_a_niveau_requise(&d, &m.table), "code de la maison pas a la table");
+        fs::write(d.maison().join(".fitra-code"), format!("{}\n", m.table.paquet("code").unwrap().sha256)).unwrap();
+        fs::write(d.maison().join(".fitra-deps"), "autre\n").unwrap();
+        assert!(mise_a_niveau_requise(&d, &m.table), "deps de la maison pas a la table");
+        fs::write(d.maison().join(".fitra-deps"), format!("{}\n", m.table.paquet("deps").unwrap().sha256)).unwrap();
+        assert!(!mise_a_niveau_requise(&d, &m.table));
+        // un programme dont le marqueur ne dit plus la somme (Node d'une autre version)
+        let node = d.programme(&m.table, "node");
+        fs::write(node.join(crate::extraire::MARQUEUR), "autre\n").unwrap();
+        assert!(mise_a_niveau_requise(&d, &m.table), "node pas a la table");
+        // l'installation (rejouee) remet tout a la table : plus de mise a niveau
+        lancer(&m, "", Some(50.0)).unwrap();
+        assert!(!mise_a_niveau_requise(&d, &m.table));
+        // un blob du modele manque
+        let blob = d.modeles().join("blobs").join(format!("sha256-{}", m.table.modele.as_ref().unwrap().blobs[0].sha256));
+        fs::remove_file(&blob).unwrap();
+        assert!(mise_a_niveau_requise(&d, &m.table), "blob du modele absent");
     }
 
     #[test]
@@ -1000,6 +1105,48 @@ json.dump({'nom': o.nom, 'createur': o.createur}, open(os.path.join(j, 'nom.json
         assert!(sauv.join("AIOS/jarvis/nom.json").exists());
         let sauv2 = sauvegarder_avant(&d).unwrap().unwrap();
         assert_ne!(sauv, sauv2, "deux sauvegardes dans la meme seconde ne s'ecrasent pas");
+    }
+
+    #[test]
+    fn une_sauvegarde_par_table_et_trois_au_plus_sans_toucher_au_reste_et_temoin() {
+        let s = tempfile::tempdir().unwrap();
+        let d = Dossiers::nouveau(s.path());
+        fs::create_dir_all(d.jarvis()).unwrap();
+        fs::write(d.jarvis().join("nom.json"), "{}").unwrap();
+        let a = sauvegarder_pour(&d, "table-1").unwrap().unwrap();
+        assert_eq!(sauvegarder_pour(&d, "table-1").unwrap(), Some(a.clone()), "une 2e tentative de la meme mise a niveau ne recopie rien");
+        let nombre = || fs::read_dir(d.sauvegardes()).unwrap().filter(|e| e.as_ref().unwrap().file_name().to_string_lossy().starts_with("20")).count();
+        assert_eq!(nombre(), 1);
+        // a cote : un dossier de la personne et un lien, jamais touches
+        fs::create_dir_all(d.sauvegardes().join("a-moi")).unwrap();
+        let ailleurs = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(ailleurs.path(), d.sauvegardes().join("20000101-000000")).unwrap();
+        for k in ["table-2", "table-3", "table-4", "table-5"] {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            sauvegarder_pour(&d, k).unwrap().unwrap();
+        }
+        assert!(nombre() <= SAUVEGARDES_GARDEES + 1, "trois sauvegardes au plus (plus le lien, jamais suivi ni retire) : {}", nombre());
+        // la plus ancienne (celle de table-1) est retiree : son NOM peut revenir (une sauvegarde de la meme seconde le reprend), pas sa cle
+        let cles: Vec<String> = fs::read_dir(d.sauvegardes()).unwrap().flatten().filter_map(|e| fs::read_to_string(e.path().join(".table")).ok()).map(|c| c.trim().to_string()).collect();
+        assert!(!cles.contains(&"table-1".to_string()), "la plus ancienne est retiree : {cles:?}");
+        let _ = &a;
+        assert!(d.sauvegardes().join("a-moi").exists() && d.sauvegardes().join("20000101-000000").exists() && ailleurs.path().exists());
+        // temoin : sauvegarder_avant (sans cle) en refait une a chaque fois
+        let x = sauvegarder_avant(&d).unwrap().unwrap();
+        let y = sauvegarder_avant(&d).unwrap().unwrap();
+        assert_ne!(x, y);
+        assert_ne!(cle_de_table(&monde(true).table), "", "une table a une cle");
+    }
+
+    #[test]
+    fn une_mise_a_niveau_ne_demande_que_l_espace_de_ce_qui_manque_et_temoin() {
+        let m = monde(true);
+        lancer(&m, "Yacine", Some(50.0)).unwrap();
+        // tout est deja a la table : presque aucun espace libre ne suffit
+        assert!(lancer(&m, "", Some(0.000_001)).is_ok(), "rien ne manque : rien a demander");
+        // temoin : une installation neuve avec le meme espace est refusee
+        let neuve = monde(true);
+        assert!(matches!(lancer(&neuve, "Yacine", Some(0.000_001)), Err(ErreurInstall::Disque { .. })));
     }
 
     #[test]

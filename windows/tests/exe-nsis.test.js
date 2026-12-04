@@ -457,8 +457,8 @@ testCI('ci : tauri ne part plus sur un simple envoi ; la marque [tauri], la marq
 test("aide.js : la copie publique est reconnue a son REUSE.toml a la racine, et seulement la (le depot prive le garde dans ouvert/)", () => {
   const { execFileSync } = require('child_process');
   const voir = (racine) => execFileSync(process.execPath, ['-e', "process.stdout.write(String(require(process.argv[1]).COPIE_PUBLIQUE))", path.join(__dirname, 'aide.js')], { env: { ...process.env, FITRA_RACINE: racine } }).toString();
-  const avec = fs.mkdtempSync(path.join(os.tmpdir(), 'fitra-copie-'));
-  const sans = fs.mkdtempSync(path.join(os.tmpdir(), 'fitra-prive-'));
+  const avec = A.dossierTemp('fitra-copie-');
+  const sans = A.dossierTemp('fitra-prive-');
   try {
     fs.writeFileSync(path.join(avec, 'REUSE.toml'), 'version = 1\n');
     fs.mkdirSync(path.join(sans, 'ouvert'));
@@ -470,4 +470,18 @@ test("aide.js : la copie publique est reconnue a son REUSE.toml a la racine, et 
     fs.rmSync(sans, { recursive: true, force: true });
   }
   assert.equal(A.COPIE_PUBLIQUE, fs.existsSync(A.chemin('REUSE.toml')));
+});
+
+test("les tests ne creent leurs dossiers temporaires que par A.dossierTemp (efface a la sortie), sauf ceux qui s'effacent eux-memes", () => {
+  const dir = path.join(__dirname);
+  const effaceSeul = /test\.after\(\(\) => \{ try \{ fs\.rmSync\(TEMP/;
+  for (const f of fs.readdirSync(dir).filter((n) => n.endsWith('.test.js'))) {
+    const t = fs.readFileSync(path.join(dir, f), 'utf8');
+    if (!/mkdtempSync\(path\.join\(os\.tmpdir\(\)/.test(t)) continue;
+    assert.ok(effaceSeul.test(t), `${f} cree un dossier dans os.tmpdir() sans A.dossierTemp ni effacement garanti`);
+  }
+  const d = A.dossierTemp('fitra-temoin-');
+  assert.ok(fs.existsSync(d));
+  A.effacerDossiersTemp();
+  assert.ok(!fs.existsSync(d), 'effacerDossiersTemp doit effacer les dossiers crees');
 });

@@ -1,13 +1,51 @@
-<!doctype html><html lang="fr"><meta charset="utf-8"><title>Mise à jour</title>
+<!doctype html><html lang="fr"><meta charset="utf-8"><title>Mise à jour de Fitra</title>
 <link rel="stylesheet" href="style.css">
-<h1>Mise à jour (essai sur un serveur local)</h1>
-<p>Cette version ne parle qu'à 127.0.0.1 et n'installe rien.</p>
-<button id="b">Chercher une mise à jour</button>
+<style>
+  .boutons{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+  label.auto{display:flex;gap:8px;align-items:flex-start;margin:14px 0 4px}
+  .petit{font-size:13px;opacity:.8}
+</style>
+<h1 id="titre">Mise à jour de Fitra</h1>
+<p class="petit" id="version"></p>
 <div class="carte" id="r">—</div>
+<div class="boutons" id="question" hidden>
+  <button id="maintenant"></button>
+  <button id="plus-tard" class="secondaire"></button>
+</div>
+<div class="boutons">
+  <button id="chercher"></button>
+  <button id="telecharger" class="secondaire" hidden></button>
+</div>
+<label class="auto"><input type="checkbox" id="auto"> <span id="auto-libelle"></span></label>
+<p class="petit" id="auto-explication"></p>
 <script>
-document.getElementById('b').onclick = async () => {
-  const r = document.getElementById('r'); r.textContent = '…';
-  try { const x = await window.__TAURI__.core.invoke('maj_chercher'); r.textContent = x.texte + (x.erreur ? ' (' + x.erreur + ')' : ''); r.className = 'carte ' + (x.ok ? 'ok' : 'ko'); }
-  catch (e) { r.textContent = String(e); r.className = 'carte ko'; }
+const invoke = window.__TAURI__.core.invoke, listen = window.__TAURI__.event.listen;
+const $ = (id) => document.getElementById(id);
+let T = {};
+function afficher(x) {
+  T = x.textes; document.documentElement.lang = x.langue; document.documentElement.dir = x.dir;
+  $('titre').textContent = T.titre; $('chercher').textContent = T.chercher; $('auto-libelle').textContent = T.auto;
+  $('auto-explication').textContent = T.auto_explication; $('maintenant').textContent = T.maintenant; $('plus-tard').textContent = T.plus_tard;
+  $('telecharger').textContent = T.telecharger; $('auto').checked = x.auto;
+  $('version').textContent = 'Fitra ' + x.version_courante;
+  const e = x.etat, cle = e.en_cours ? 'en_cours' : (e.prete && e.cle !== 'attente' && e.cle !== 'occupee' ? 'prete' : e.cle);
+  $('r').textContent = cle ? (T[cle] || cle) : '—';
+  $('r').className = 'carte' + (cle === 'prete' || cle === 'a_jour' || cle === 'installee' ? ' ok' : (cle === 'refusee' || cle === 'revenue' ? ' ko' : ''));
+  $('question').hidden = !e.prete || cle === 'attente';
+  $('telecharger').hidden = !e.telecharger;
+  $('chercher').disabled = !!e.en_cours || !!e.prete;
+  document.title = 'etat:' + (cle || 'rien');
+}
+async function rafraichir() { afficher(await invoke('maj_etat')); }
+$('chercher').onclick = async () => { $('r').textContent = T.en_cours || '…'; $('chercher').disabled = true; afficher(await invoke('maj_chercher')); };
+$('maintenant').onclick = async () => {
+  $('question').hidden = true; $('r').textContent = T.attente;
+  try { await invoke('maj_installer'); } catch (e) { $('r').textContent = (T.refusee || '') + ' (' + e + ')'; $('r').className = 'carte ko'; }
+  rafraichir();
 };
+$('plus-tard').onclick = () => invoke('maj_plus_tard');
+$('telecharger').onclick = () => invoke('maj_telecharger');
+$('auto').onchange = async () => { await invoke('maj_auto_regler', { actif: $('auto').checked }); rafraichir(); };
+listen('fitra-maj', rafraichir);
+rafraichir();
 </script></html>

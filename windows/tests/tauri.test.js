@@ -22,7 +22,7 @@ testCI("le job tauri construit l'appli ET son setup (CLI de Tauri, NSIS) pour x8
   const t = job('tauri');
   assert.match(t, /runs-on:\s*windows-2025/);
   assert.match(t, /npx --yes @tauri-apps\/cli@2\.12\.6 build --bundles nsis --target x86_64-pc-windows-msvc \$conf -- --locked 2>&1 \| tee preuves-tauri\/construction\.log/);
-  assert.match(t, /cargo test --locked --lib --target x86_64-pc-windows-msvc --manifest-path src-tauri\/Cargo\.toml 2>&1 \| tee preuves-tauri\/tests-rust\.log/);
+  assert.match(t, /cargo test --locked --lib --target x86_64-pc-windows-msvc --manifest-path src-tauri\/Cargo\.toml -- --exact --skip sources::tests::la_table_de_production_est_remplie_pour_cette_version_et_valide_telle_quelle 2>&1 \| tee preuves-tauri\/tests-rust\.log/);
   assert.doesNotMatch(t, /continue-on-error/, 'un echec de construction doit se voir');
   assert.match(t, /shell: bash/, 'bash (-eo pipefail) : un echec de cargo n est pas cache par tee, et sa sortie d erreur ne devient pas une exception PowerShell');
   assert.match(t, /\$statut = \(Get-AuthenticodeSignature \$sortie\)\.Status/, 'ce que Windows dit de la signature du setup est garde');
@@ -177,7 +177,7 @@ test("les chemins : une alternance, un gabarit <…>, une regex et /Users/Shared
     assert.equal(cheminsDUtilisateur(vrai, chemins).length, 1, vrai);
   }
   const g = A.nomsGardes();
-  const racine = fs.mkdtempSync(path.join(os.tmpdir(), 'fitra-arbre-'));
+  const racine = A.dossierTemp('fitra-arbre-');
   try {
     for (const [f, ligne] of LIGNES_AUTRES) {
       fs.mkdirSync(path.join(racine, path.dirname(f)), { recursive: true });
@@ -190,4 +190,15 @@ test("les chemins : une alternance, un gabarit <…>, une regex et /Users/Shared
   } finally {
     fs.rmSync(racine, { recursive: true, force: true });
   }
+});
+
+testCI("les tests Rust de Windows ne sautent QU'UN test, par son nom exact : celui de la table de RELEASE du Mac", () => {
+  const wf = A.lire('.github', 'workflows', 'windows-preuves.yml');
+  const lignes = wf.split('\n').filter((l) => /cargo test /.test(l) && !/^\s*#/.test(l));
+  assert.ok(lignes.length >= 1);
+  const sauts = lignes.flatMap((l) => [...l.matchAll(/--skip (\S+)/g)].map((m) => m[1]));
+  assert.deepEqual(sauts, ['sources::tests::la_table_de_production_est_remplie_pour_cette_version_et_valide_telle_quelle'], 'un seul test saute');
+  for (const l of lignes.filter((x) => x.includes('--skip'))) assert.match(l, / -- --exact --skip /, '--exact : le nom entier, jamais un morceau qui en sauterait d autres');
+  assert.match(A.lire('src-tauri', 'src', 'sources.rs'), /\n    fn la_table_de_production_est_remplie_pour_cette_version_et_valide_telle_quelle\(\) \{/);
+  assert.match(A.lire('src-tauri', 'src', 'sources.rs'), /\n    fn la_table_de_production_est_remplie_pour_cette_version_et_valide_telle_quelle\(\) \{\n[^\n]*\.join\("\.\.\/[a-z.]+\.json"\);\n[^\n]*read_to_string/, 'c est bien un test sur une table de release posee a la racine du depot');
 });

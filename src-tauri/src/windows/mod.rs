@@ -16,7 +16,11 @@
 
 pub mod exe;
 pub mod installateur;
+pub mod jeton;
 pub mod logique;
+pub mod maj;
+pub mod maj_logique;
+pub mod relais;
 
 use std::os::windows::io::AsRawHandle;
 use std::os::windows::process::CommandExt;
@@ -251,6 +255,7 @@ mod tests {
             journal: None,
             isole: false,
             pid_fichier: None,
+            herite: vec![],
         }
     }
     fn attendre(mut f: impl FnMut() -> bool, ms: u64) -> bool {

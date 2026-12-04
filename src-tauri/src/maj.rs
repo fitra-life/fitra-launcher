@@ -1,4 +1,4 @@
-//! Verification d'une mise a jour signee, depuis un serveur LOCAL de test.
+//! Verification d'une mise a jour signee (fitra.life en https ; un serveur LOCAL pour les essais).
 //! Meme format que le module de mise a jour de Tauri (minisign, Ed25519). Les gardes :
 //!  1. le fichier de versions (latest.json) est signe par nous : on verifie `latest.json.sig` AVANT de le lire ;
 //!  2. une version egale ou plus ancienne est refusee (pas de descente) ;
@@ -14,7 +14,7 @@
 //!  8. DEUX cles publiques au plus (cles_maj.rs) : la PRINCIPALE et celle de SECOURS, gardee hors ligne. Une signature valide
 //!     pour l'UNE ou l'AUTRE est acceptee, pour `latest.json.sig` comme pour la signature de l'artefact (chacune a part) ; une
 //!     troisieme cle n'ouvre rien ; une liste vide, rien n'est propose ; une liste fautive fait echouer la construction (build.rs).
-//! L'installation elle-meme (le plugin Tauri) n'est PAS faite ici.
+//! La pose (verification de l'appli sortie du DMG, echange, retour en arriere) est dans pose.rs ; la planification dans maj_auto.rs.
 #[path = "cles_maj.rs"]
 pub mod cles_maj;
 use minisign_verify::{PublicKey, Signature};
@@ -126,12 +126,20 @@ pub struct Manifeste {
     pub minimum: Option<String>,
 }
 
-#[derive(Debug)]
 pub struct Trouvee {
     pub version: String,
     pub notes: String,
     pub octets: usize,
     pub urgence: bool,
+    /// L'adresse de l'artefact telle que latest.json la donne.
+    pub url: String,
+    /// L'artefact (le DMG) VERIFIE : somme et signature. C'est lui, et seulement lui, qui est pose.
+    pub artefact: Vec<u8>,
+}
+impl std::fmt::Debug for Trouvee {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Trouvee").field("version", &self.version).field("octets", &self.octets).field("url", &self.url).field("urgence", &self.urgence).finish()
+    }
 }
 
 pub fn somme_hex(octets: &[u8]) -> String {
@@ -170,7 +178,7 @@ pub fn verifier(
             return Err(ErreurMaj::SignatureFausse);
         }
     }
-    Ok(Trouvee { version: m.version, notes: m.notes, octets: artefact.len(), urgence: m.urgence })
+    Ok(Trouvee { version: m.version, notes: m.notes, octets: artefact.len(), urgence: m.urgence, url: m.url, artefact: artefact.to_vec() })
 }
 
 // ---- un GET HTTP minimal, boucle locale seulement ----
@@ -225,6 +233,15 @@ pub fn chercher_via(base: &str, cle_publique: &str, version_courante: &str, g: G
         }
     }
     let m: Manifeste = serde_json::from_slice(&man).map_err(|e| ErreurMaj::ManifesteIllisible(e.to_string()))?;
+    // la version AVANT le telechargement de l'artefact : sans version plus recente, le DMG n'est pas demande (une connexion de moins
+    // chaque jour) ; `verifier` refait ce controle, sur les memes octets
+    if g.pas_de_descente {
+        let proposee = semver::Version::parse(&m.version).map_err(|e| ErreurMaj::VersionIllisible(format!("{} ({e})", m.version)))?;
+        let courante = semver::Version::parse(version_courante).map_err(|e| ErreurMaj::VersionIllisible(format!("{version_courante} ({e})")))?;
+        if proposee <= courante {
+            return Err(ErreurMaj::VersionNonPlusRecente { courante: courante.to_string(), proposee: proposee.to_string() });
+        }
+    }
     let url = if m.url.starts_with("http") { m.url.clone() } else { format!("{base}{}", if m.url.starts_with('/') { m.url.clone() } else { format!("/{}", m.url) }) };
     let art = obtenir(&url)?;
     verifier(cle_publique, version_courante, &man, &sig, &art, g)
@@ -497,6 +514,34 @@ mod tests {
         let ok = paquet(&c, "0.0.2", r#","urgence":true"#);
         let t = verifier(&c.pk, "0.0.1", &ok.man, &ok.man_sig, &ok.art, Gardes::default()).unwrap();
         assert!(t.urgence, "lu, jamais obei");
+    }
+
+    #[test]
+    fn une_version_pas_plus_recente_ne_fait_pas_telecharger_le_dmg_et_temoin() {
+        let c = cle();
+        let demandes = std::cell::RefCell::new(Vec::<String>::new());
+        for (v, attendu_artefact) in [("0.0.1", false), ("0.0.0", false), ("0.0.2", true)] {
+            demandes.borrow_mut().clear();
+            let p = paquet(&c, v, "");
+            let servir = |u: &str| -> Result<Vec<u8>, ErreurMaj> {
+                demandes.borrow_mut().push(u.to_string());
+                Ok(if u.ends_with("latest.json") { p.man.clone() } else if u.ends_with(".sig") { p.man_sig.clone().into_bytes() } else { p.art.clone() })
+            };
+            let r = chercher_via("http://127.0.0.1:4880", &c.pk, "0.0.1", Gardes::default(), &servir);
+            assert_eq!(r.is_ok(), attendu_artefact, "{v} : {r:?}");
+            let art = demandes.borrow().iter().any(|u| u.ends_with("/Fitra_test.tar.gz"));
+            assert_eq!(art, attendu_artefact, "{v} : le DMG n'est demande que pour une version plus recente ({:?})", demandes.borrow());
+        }
+    }
+
+    #[test]
+    fn la_version_trouvee_porte_l_artefact_verifie_et_son_adresse() {
+        let c = cle();
+        let p = paquet(&c, "0.0.2", "");
+        let t = verifier(&c.pk, "0.0.1", &p.man, &p.man_sig, &p.art, Gardes::default()).unwrap();
+        assert_eq!(t.artefact, p.art);
+        assert_eq!(t.url, "/Fitra_test.tar.gz");
+        assert!(!format!("{t:?}").contains("contenu de l'appli"), "le Debug ne deverse pas l'artefact");
     }
 
     #[test]

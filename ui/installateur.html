@@ -276,7 +276,8 @@ $('engage').onclick = async () => {
   try {
     await invoke('accepter_premier_lancement', { majeur: $('majeur-case').checked, charte: true, langue });
     etat.acceptation = true;
-    if (etat.installe) { await invoke('cockpit_demarrer'); etat = await invoke('installation_etat'); afficherInstalle(); }
+    if (etat.installe && etat.mise_a_niveau) await mettreANiveau();
+    else if (etat.installe) { await invoke('cockpit_demarrer'); etat = await invoke('installation_etat'); afficherInstalle(); }
     else await commencer();
   } catch (e) { $('charte-erreur').textContent = String(e); marque('charte-erreur'); }
 };
@@ -299,6 +300,13 @@ async function commencer() {
     $('prenom').hidden = v.issue !== 'local'; $('fermer-verdict').hidden = v.issue === 'local';
     if (AUTO && v.issue === 'local') { $('prenom-champ').value = AUTO; $('installer').click(); }
   } catch (e) { if (moi === session) afficherErreur(e); }
+}
+async function mettreANiveau() {
+  const moi = ++session; travail = 'installation';
+  remettreAZero(); phase = 'installation'; aller('installation', { racine: true }); marque('mise-a-niveau');
+  $('install-texte').textContent = 'Je mets Fitra à jour. Ta mémoire, ton profil et son nom sont gardés.';
+  try { await invoke('installer_lancer', { createur: '', nom: '' }); }
+  catch (e) { if (moi === session) afficherErreur(e); }
 }
 $('commencer').onclick = async () => {
   etat = await invoke('installation_etat');
@@ -381,6 +389,7 @@ $('annuler-desinstaller').onclick = () => invoke('fermer_installateur');
     if (ecran === 'charte') { aller('charte'); marque('charte'); await lireCharte(); if (params.get('fin')) window.scrollTo(0, document.body.scrollHeight); }
     return;
   }
+  if (etat.installe && etat.acceptation && etat.mise_a_niveau) { await mettreANiveau(); return; }
   if (etat.installe && etat.acceptation) { afficherInstalle(); return; }
   if (etat.installe && !etat.acceptation) {
     await ouvrirMajeur();

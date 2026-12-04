@@ -164,6 +164,10 @@ fn piloter(dossier: &str, cible: Cible, arguments_ps1: &[String], sans_console: 
 
 /// En tete de `cli` (lib.rs) : `Some(code)` pour sortir, `None` pour laisser la suite (la ligne de commande du Mac, puis la fenetre).
 pub fn cli(args: &[String]) -> Option<i32> {
+    // la mise a jour automatique : la garde de la pose (toujours), et ses commandes d'essai (seulement dans une construction d'essai)
+    if let Some(code) = super::maj::cli(args) {
+        return Some(code);
+    }
     match exe::aiguiller(args) {
         Aiguillage::Suite => None,
         Aiguillage::Installer(a) => Some(installer_sans_fenetre(&a)),
@@ -203,14 +207,27 @@ fn page(p: Pas) -> EvenementPage {
 }
 
 /// A la place du refus de `cockpit::demarrer` (la porte des deux gestes est passee avant, la-bas). Le cockpit tourne dans WSL, demarre
-/// par la tache du script et systemd : « demarrer », c'est lire son port dans installation.json et attendre qu'il reponde.
+/// par la tache du script et systemd : « demarrer », c'est lire son port dans installation.json, lire OU le joindre (l'IP de la VM en NAT,
+/// la boucle en miroir : super::jeton), attendre qu'il y reponde, puis relire son jeton dans la distribution (super::jeton) : sans lui, sa
+/// fenetre ne s'ouvrirait pas, et le cockpit n'est pas dit pret. En NAT, rien n'ecoute pour lui sur la boucle de Windows : y attendre
+/// echouerait toujours, ou trouverait le port d'un autre compte.
 pub fn demarrer(d: &Dossiers, delai: Duration) -> Result<Lance, ErreurDemarrage> {
     let dossier = d.support.to_string_lossy().to_string();
     let port = lire(&dossier).as_ref().and_then(exe::port_si_installe).ok_or(ErreurDemarrage::PasDePort)?;
-    if !exe::repond(port, delai) {
+    // l'adresse se lit dans la distribution, qui peut encore demarrer : on reessaie jusqu'au delai
+    let debut = std::time::Instant::now();
+    let adresse = loop {
+        match super::jeton::charger().and_then(|()| super::jeton::adresse_amont(port)) {
+            Ok(a) => break a,
+            Err(m) if debut.elapsed() >= delai => return Err(ErreurDemarrage::Lancement(m)),
+            Err(_) => std::thread::sleep(Duration::from_secs(1)),
+        }
+    };
+    if !exe::repond(adresse, delai.saturating_sub(debut.elapsed())) {
         let journal = exe::lire_fin_journal(Path::new(&exe::fichier_journal(&dossier)), 8 * 1024, 20).join("\n");
         return Err(ErreurDemarrage::NeRepondPas { port, journal });
     }
+    super::jeton::charger().map_err(ErreurDemarrage::Lancement)?;
     Ok(lance_exterieur(port))
 }
 
@@ -229,7 +246,7 @@ fn lance_exterieur(port: u16) -> Lance {
 /// une installation ou une reprise de Windows, « Retour » ne propose pas d'arreter : il dit que l'installation continue
 /// (exe::MESSAGE_PAS_D_ARRET, la meme phrase que rend `installation_arreter`).
 const SCRIPT_PAGE: &str = r#"(function () {
-  var installe = __INSTALLE__, reprise = __REPRISE__, noms = __NOMS__, pasDArret = __PAS_D_ARRET__;
+  var installe = __INSTALLE__, reprise = __REPRISE__, miseANiveau = __MISE_A_NIVEAU__, noms = __NOMS__, pasDArret = __PAS_D_ARRET__;
   window.addEventListener('DOMContentLoaded', function () {
     var T = window.__TAURI__;
     if (!T || typeof montrer !== 'function' || typeof aller !== 'function') return;
@@ -257,7 +274,14 @@ const SCRIPT_PAGE: &str = r#"(function () {
     T.event.listen('fitra-etape', function (e) {
       if (phase === 'installation' && e.payload && typeof e.payload.fraction === 'number') $('install-barre').style.width = Math.round(e.payload.fraction * 100) + '%';
     });
+    var mettreANiveau = async function () {
+      remettreAZero(); enCours = true; voir();
+      $('install-texte').textContent = 'Je mets Fitra à jour. Ta mémoire, ton profil et son nom sont gardés.';
+      try { await T.event.emit('fitra-windows-installer', { createur: '' }); }
+      catch (e) { fin(); afficherErreur(e); }
+    };
     commencer = async function () {
+      if (miseANiveau) return mettreANiveau();
       if (installe) {
         voir(); $('install-texte').textContent = 'Je démarre le cockpit…';
         await T.event.emit('fitra-windows-demarrer', {});
@@ -278,29 +302,44 @@ const SCRIPT_PAGE: &str = r#"(function () {
       catch (e) { fin(); afficherErreur(e); }
     };
     if (reprise) { voir(); $('install-texte').textContent = "Reprise de l'installation après le redémarrage…"; }
+    if (miseANiveau && !reprise) { enCours = true; voir(); $('install-texte').textContent = 'Je mets Fitra à jour. Ta mémoire, ton profil et son nom sont gardés.'; }
   });
 })();"#;
 
-/// Le script de la page, rempli : `installe`, `reprise` et les noms des etapes (en JSON).
-pub fn script_page(installe: bool, reprise: bool) -> String {
+/// Le script de la page, rempli : `installe`, `reprise`, `mise_a_niveau` (une mise a jour de l'appli a apporte un code neuf : le script
+/// se rejoue, sans prenom, memoire gardee) et les noms des etapes (en JSON).
+pub fn script_page(installe: bool, reprise: bool, mise_a_niveau: bool) -> String {
     let noms: serde_json::Map<String, serde_json::Value> = exe::ETAPES.iter().zip(exe::NOMS_ETAPES.iter()).map(|(id, n)| (id.to_string(), serde_json::Value::from(*n))).collect();
-    SCRIPT_PAGE.replace("__INSTALLE__", if installe { "true" } else { "false" }).replace("__REPRISE__", if reprise { "true" } else { "false" }).replace("__NOMS__", &serde_json::Value::Object(noms).to_string()).replace("__PAS_D_ARRET__", &serde_json::Value::from(exe::MESSAGE_PAS_D_ARRET).to_string())
+    SCRIPT_PAGE.replace("__INSTALLE__", if installe { "true" } else { "false" }).replace("__REPRISE__", if reprise { "true" } else { "false" }).replace("__MISE_A_NIVEAU__", if mise_a_niveau { "true" } else { "false" }).replace("__NOMS__", &serde_json::Value::Object(noms).to_string()).replace("__PAS_D_ARRET__", &serde_json::Value::from(exe::MESSAGE_PAS_D_ARRET).to_string())
 }
 
-/// En tete de `setup` (lib.rs). Installe et accepte : le cockpit (le fil de `setup` l'ouvre des que `appli.lance` a un port). Sinon :
-/// la fenetre de l'installateur, ouverte ICI avec son script (le fil de `setup` la trouve ensuite et la montre).
+/// En tete de `setup` (lib.rs). Installe et accepte, et son jeton lu dans la distribution : le cockpit (le fil de `setup` l'ouvre des que
+/// `appli.lance` a un port). Sinon : la fenetre de l'installateur, ouverte ICI avec son script (le fil de `setup` la trouve ensuite et la
+/// montre) ; sans jeton, l'erreur est gardee (derniere_erreur) et « Demarrer » la redira. La lecture du jeton attend wsl.exe (au plus
+/// exe::DELAI_JETON_S) : la distribution tourne d'ordinaire deja (la tache « garder WSL »).
 pub fn fenetre(app: &AppHandle, appli: &Arc<crate::Appli>) {
     let d = Dossiers::nouveau(&appli.support);
     let dossier = appli.support.to_string_lossy().to_string();
     let reprise = REPRISE.load(Ordering::SeqCst);
-    let port = lire(&dossier).as_ref().and_then(exe::port_si_installe);
+    let installe = lire(&dossier).as_ref().and_then(exe::port_si_installe);
+    // apres une mise a jour de l'appli, le code installe dans WSL n'est pas celui de sa table : pas de cockpit direct, le script se rejoue
+    let mise_a_niveau = !reprise && installe.is_some() && super::maj::mise_a_niveau_requise(&appli.support);
+    let port = installe.filter(|_| !mise_a_niveau);
     if !reprise {
         if let (Some(p), true) = (port, crate::acceptation::valide(&d)) {
-            *appli.lance.lock().unwrap() = Some(Arc::new(lance_exterieur(p)));
-            return;
+            match super::jeton::charger() {
+                Ok(()) => {
+                    *appli.lance.lock().unwrap() = Some(Arc::new(lance_exterieur(p)));
+                    return;
+                }
+                Err(m) => {
+                    eprintln!("FITRA {m}");
+                    *appli.derniere_erreur.lock().unwrap() = Some(m);
+                }
+            }
         }
     }
-    let script = script_page(port.is_some(), reprise);
+    let script = script_page(installe.is_some(), reprise, mise_a_niveau);
     if let Err(e) = WebviewWindowBuilder::new(app, "installateur", WebviewUrl::App("installateur.html".into())).title("Installer Fitra").inner_size(680.0, 780.0).initialization_script(script).build() {
         eprintln!("FITRA la fenetre de l'installateur : {e}");
     }
@@ -323,6 +362,15 @@ pub fn fenetre(app: &AppHandle, appli: &Arc<crate::Appli>) {
     if reprise {
         let (h, a) = (app.clone(), appli.clone());
         std::thread::spawn(move || suivre_la_reprise(&h, &a));
+    }
+    // la mise a niveau part d'elle-meme si les deux gestes sont deja faits (sinon : apres eux, par « Commencer » de la page)
+    if mise_a_niveau && crate::acceptation::valide(&d) {
+        let (h, a) = (app.clone(), appli.clone());
+        std::thread::spawn(move || {
+            // la page se charge : la laisser ecouter avant le premier pas
+            std::thread::sleep(Duration::from_secs(2));
+            installer_depuis_la_page(&h, &a, "");
+        });
     }
 }
 
@@ -399,7 +447,10 @@ fn ouvrir_le_cockpit(app: &AppHandle, appli: &Arc<crate::Appli>) -> Result<(), S
     if !crate::acceptation::valide(&d) {
         return Err(ErreurDemarrage::AcceptationAbsente.to_string());
     }
-    let l = demarrer(&d, ATTENTE_COCKPIT).map_err(|e| e.to_string())?;
+    let l = demarrer(&d, ATTENTE_COCKPIT).map_err(|e| match e {
+        ErreurDemarrage::Lancement(m) => m,
+        autre => autre.to_string(),
+    })?;
     let url = format!("http://127.0.0.1:{}/", l.port);
     *appli.lance.lock().unwrap() = Some(Arc::new(l));
     let h = app.clone();

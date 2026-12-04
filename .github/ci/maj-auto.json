@@ -1,0 +1,14 @@
+{
+  "start": {
+    "version": "0.1.4",
+    "setup_url": "https://fitra.life/telechargements/windows/0.1.4/Fitra_0.1.4_x64-setup.exe",
+    "setup_sha256": "1a4011d8ddd6612911f862864c18a9d90843c4e6ca7d5e4d303d2402c442e1bb",
+    "setup_size": 1473712
+  },
+  "published": {
+    "version": "0.1.5",
+    "setup_url": "https://fitra.life/telechargements/windows/0.1.5/Fitra_0.1.5_x64-setup.exe",
+    "setup_sha256": "b64a67684c745fb9fcdf6d050d6c6d2bd9396fbbf85294004abdd69ee4d66e08",
+    "setup_size": 1474640
+  }
+}

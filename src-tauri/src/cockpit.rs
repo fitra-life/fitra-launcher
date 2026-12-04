@@ -112,7 +112,7 @@ pub fn environnement(d: &Dossiers, table: &Table, extra: &[(&str, String)]) -> V
 /// Garde 1 : un port libre, jamais un port refuse. `prefere` (le port de la derniere fois) d'abord : l'adresse reste la meme,
 /// donc les reglages du navigateur (par adresse) restent aussi.
 pub fn port_libre(prefere: Option<u16>, depart: u16, exclus: &[u16]) -> Option<u16> {
-    port_libre_selon(prefere, depart, exclus, &|p| TcpListener::bind(("127.0.0.1", p)).is_ok())
+    port_libre_selon(prefere, depart, exclus, &|p| TcpListener::bind(("127.0.0.1", p)).is_ok() && ipv6_libre(p))
 }
 
 /// Le meme choix, avec la mesure de « ce port est libre » en parametre : un test peut dire « tout est libre » et verifier que
@@ -251,7 +251,8 @@ impl std::fmt::Display for ErreurDemarrage {
         Some(s) => crate::trousseau::preparer(d, s, &environnement(d, table, &[])),
         None => crate::trousseau::EtatTrousseau::non_prepare("aucun outil security fourni"),
     };
-    let port = port_libre(port_prefere, PORT_DEPART, &[]).ok_or(ErreurDemarrage::PasDePort)?;
+    let ecoute = tenir_port(port_prefere, PORT_DEPART, &[]).ok_or(ErreurDemarrage::PasDePort)?; // (0.1.3) tenu par l'appli pour toute sa vie
+    let port = ecoute.port;
     let po = port_libre(None, 11500, &[port]).ok_or(ErreurDemarrage::PasDePort)?;
     // `ollama serve` veut « hote:port » ; le cockpit et ses enfants Python (config.py, daemon.py, engine.py :
     // f"{OLLAMA_HOST}/api/...") veulent une ADRESSE avec son schema. Deux formes pour deux lecteurs.
@@ -267,6 +268,7 @@ impl std::fmt::Display for ErreurDemarrage {
         journal: Some(d.journaux().join("ollama.log")),
         isole: true,
         pid_fichier: Some(d.pid().join("ollama.pid")),
+        herite: vec![],
     })
     .map_err(|e| ErreurDemarrage::Lancement(e.to_string()))?;
     let (ollama, port_ollama) = (Some(ollama), Some(po));
@@ -292,12 +294,13 @@ impl std::fmt::Display for ErreurDemarrage {
         journal: Some(d.journaux().join("demon.log")),
         isole: true,
         pid_fichier: Some(d.pid().join("demon.pid")),
+        herite: vec![],
     })
     .map_err(|e| ErreurDemarrage::Lancement(e.to_string()))?;
     let cockpit = Superviseur::demarrer(Config {
         programme: node,
         args: vec!["server.js".into()],
-        env: environnement(d, table, &extra),
+        env: avec_les_sockets(environnement_du_cockpit(d, table, &extra), &ecoute),
         max_relances: 5,
         fenetre: Duration::from_secs(60),
         delai_relance: Duration::from_millis(500),
@@ -306,9 +309,10 @@ impl std::fmt::Display for ErreurDemarrage {
         journal: Some(d.journaux().join("cockpit.log")),
         isole: true,
         pid_fichier: Some(d.pid().join("cockpit.pid")),
+        herite: ecoute.sockets(), // (0.1.3) les sockets de l'appli : le port n'est jamais libre, meme en pause ou pendant une relance
     })
     .map_err(|e| ErreurDemarrage::Lancement(e.to_string()))?;
-    match attendre_http(port, delai) {
+    match attendre_preuve(port, jeton_de_l_appli(), delai) { // (0.1.3) la preuve du cockpit (HMAC d'un nonce par le jeton), pas un simple code < 500
         Some(code_http) => Ok(Lance { cockpit, ollama, demon: Some(demon), port, port_ollama, code_http, trousseau }),
         None => {
             let fin = std::fs::read_to_string(d.journaux().join("cockpit.log")).unwrap_or_default();
@@ -667,7 +671,8 @@ pub(crate) mod tests {
     pub(crate) fn installation_factice(racine: &Path) -> Dossiers {
         let d = Dossiers::nouveau(racine);
         let reel = ["/usr/local/bin/python3", "/usr/bin/python3"].iter().find(|p| Path::new(p).exists()).copied().unwrap();
-        executable(&racine.join("programmes/node/bin/node"), &format!("#!/bin/sh\nenv > \"$HOME/env.txt\"\nexec {reel} -m http.server \"$COCKPIT_PORT\" --bind 127.0.0.1\n"));
+        executable(&racine.join("programmes/node/bin/node"), &format!("#!/bin/sh\nenv > \"$HOME/env.txt\"\nexec {reel} \"$HOME/../faux-cockpit.py\"\n"));
+        std::fs::write(racine.join("faux-cockpit.py"), crate::cockpit::tests_jeton::FAUX_COCKPIT_PY).unwrap(); // (0.1.3) il ecoute sur la socket heritee et repond a la preuve
         executable(&racine.join("programmes/ollama/ollama"), "#!/bin/sh\nenv > \"$HOME/env-ollama.txt\"\nexec /bin/sleep 600\n");
         // le demon de la memoire : un « python » de venv qui note son environnement et dort ; daemon.py factice
         executable(&d.anamnese().join(".venv/bin/python"), "#!/bin/sh\nenv > \"$HOME/env-demon.txt\"\nexec /bin/sleep 600\n");
@@ -697,7 +702,7 @@ pub(crate) mod tests {
         let d = installation_factice(&c.d.support);
         let reel = ["/usr/local/bin/python3", "/usr/bin/python3"].iter().find(|p| Path::new(p).exists()).copied().unwrap();
         // un « node » qui note son demarrage dans le journal d'ordre commun, a cote des appels a security
-        executable(&d.programme(&crate::sources::tests::table(), "node").join("bin/node"), &format!("#!/bin/sh\nREEL=\"${{HOME%/Library/Application Support/Fitra/maison}}\"\necho \"[maison] node demarre\" >> \"$REEL/Library/.faux-securite-reel/ordre.log\"\nenv > \"$HOME/env.txt\"\nexec {reel} -m http.server \"$COCKPIT_PORT\" --bind 127.0.0.1\n"));
+        executable(&d.programme(&crate::sources::tests::table(), "node").join("bin/node"), &format!("#!/bin/sh\nREEL=\"${{HOME%/Library/Application Support/Fitra/maison}}\"\necho \"[maison] node demarre\" >> \"$REEL/Library/.faux-securite-reel/ordre.log\"\nenv > \"$HOME/env.txt\"\nexec {reel} \"$HOME/../faux-cockpit.py\"\n"));
         let t = crate::sources::tests::table();
         std::env::set_var("FITRA_SECRET_ESSAI", "ne-doit-pas-passer");
         let l = demarrer(&d, &t, None, Duration::from_secs(10), Some(&c.s())).unwrap();
@@ -877,4 +882,492 @@ pub fn arreter_anciens(d: &Dossiers) -> Vec<i32> {
         let _ = std::fs::remove_file(&f);
     }
     arretes
+}
+
+// ---------- Le jeton de la fenetre (0.1.3) ----------
+//
+// La boucle locale ne distingue pas les comptes du Mac : un AUTRE compte qui lisait une page du cockpit y prenait le jeton (la meta
+// `cockpit-jeton`) et commandait l'IA de la personne. Desormais l'appli tire le jeton elle-meme, le donne au cockpit par COCKPIT_JETON
+// (le cockpit ne met alors plus la meta dans ses pages) et le pose SEULE dans sa fenetre, par un script d'initialisation limite a
+// l'origine du cockpit. Sous Windows, le cockpit de WSL est lance par systemd avec SON jeton (EnvironmentFile ~/.config/fitra-jeton/cockpit.env, 0600) :
+// le code de windows/ le lit dans WSL, demande la PREUVE (preuve_avec_nonce, plus bas) avant d'ouvrir la fenetre, et lui donne
+// script_du_jeton_pour(port, jeton, false) : 127.0.0.1 seul (hors macOS, le cockpit de l'appli ne renvoie pas vers localhost).
+
+/// Le jeton du cockpit : 32 octets de `getentropy` (l'alea du noyau), en hexadecimal minuscule (64 caracteres). Tire au premier besoin
+/// puis garde en memoire pour toute la vie de l'appli (jamais ecrit sur le disque) : une relance du cockpit, par son superviseur ou par
+/// un nouveau `demarrer`, reprend le MEME, et la fenetre deja ouverte reste juste.
+#[cfg(unix)]
+static JETON_DE_L_APPLI: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+#[cfg(unix)]
+pub fn jeton_de_l_appli() -> &'static str {
+    JETON_DE_L_APPLI.get_or_init(|| {
+        let mut o = [0u8; 32];
+        // getentropy ne refuse que plus de 256 octets ou une adresse fausse : un refus ici est impossible, pas un cas a rattraper
+        let r = unsafe { libc::getentropy(o.as_mut_ptr() as *mut libc::c_void, o.len()) };
+        assert_eq!(r, 0, "getentropy a refuse 32 octets");
+        o.iter().map(|b| format!("{b:02x}")).collect()
+    })
+}
+
+/// L'environnement du COCKPIT seul : celui de `environnement` (garde 3), plus COCKPIT_JETON. Ni le demon de la memoire ni Ollama ne le
+/// recoivent ; le cockpit le retire de son propre environnement des qu'il l'a lu (aucun enfant n'en herite).
+#[cfg(unix)]
+pub fn environnement_du_cockpit(d: &Dossiers, table: &Table, extra: &[(&str, String)]) -> Vec<(String, String)> {
+    let mut e = environnement(d, table, extra);
+    e.push(("COCKPIT_JETON".to_string(), jeton_de_l_appli().to_string()));
+    e
+}
+
+/// [::1]:p libre aussi (garde 1) : le cockpit refuse de demarrer si un autre programme tient deja [::1] sur son port (la fenetre ouvre
+/// http://localhost:<port>, qui peut aller a ::1, et y donnerait le jeton). Un IPv6 absent (autre erreur que « deja pris ») ne compte pas.
+pub fn ipv6_libre(p: u16) -> bool {
+    match TcpListener::bind(("::1", p)) {
+        Ok(_) => true,
+        Err(e) => e.kind() != std::io::ErrorKind::AddrInUse,
+    }
+}
+
+/// Le script d'initialisation de la fenetre du cockpit (Tauri 2 : il tourne a CHAQUE navigation du cadre principal, avant l'analyse du
+/// document et avant tout script de la page). Il ne fait rien hors des deux origines du cockpit : http://127.0.0.1:<port> (l'adresse
+/// ouverte) et http://localhost:<port> (ou le cockpit renvoie ses pages, pour Touch ID). Il pose `<meta name="cockpit-jeton">`, que les
+/// lecteurs des pages (nav.js, badges.js, brancher*.js, jeton.js...) trouvent comme avant. `None` si le jeton n'est pas de l'hexadecimal.
+#[cfg(unix)]
+pub fn script_du_jeton(port: u16, jeton: &str) -> Option<String> {
+    script_du_jeton_pour(port, jeton, true)
+}
+
+/// Le meme script, pour toute plateforme : `avec_localhost` faux, il ne vise que http://127.0.0.1:<port> (Windows : le cockpit de WSL, lance avec son
+/// jeton, ne renvoie pas ses pages vers localhost, et le [::1] de Windows peut etre a un autre compte).
+pub fn script_du_jeton_pour(port: u16, jeton: &str, avec_localhost: bool) -> Option<String> {
+    if jeton.len() < 64 || !jeton.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        return None;
+    }
+    let origines = if avec_localhost { format!("[\"http://127.0.0.1:{port}\", \"http://localhost:{port}\"]") } else { format!("[\"http://127.0.0.1:{port}\"]") };
+    Some(SCRIPT_DU_JETON.replace("__ORIGINES__", &origines).replace("__JETON__", jeton))
+}
+
+const SCRIPT_DU_JETON: &str = r#"(function () {
+  var origines = __ORIGINES__;
+  if (origines.indexOf(window.location.origin) === -1) return;
+  var jeton = "__JETON__";
+  var poser = function () {
+    var m = document.querySelector('meta[name="cockpit-jeton"]');
+    if (!m) {
+      m = document.createElement('meta');
+      m.setAttribute('name', 'cockpit-jeton');
+      (document.head || document.documentElement).appendChild(m);
+    }
+    m.setAttribute('content', jeton);
+  };
+  if (document.documentElement) { poser(); return; }
+  var o = new MutationObserver(function () { if (document.documentElement) { o.disconnect(); poser(); } });
+  o.observe(document, { childList: true });
+})();"#;
+
+// ---------- Les sockets de l'appli et la preuve du cockpit (0.1.3) ----------
+//
+// Le jeton vit autant que l'appli, et la fenetre le donne a quiconque tient l'origine http://localhost:<port>. Donc (a) l'appli TIENT elle-meme 127.0.0.1:<port>
+// et [::1]:<port> pour toute la vie du cockpit (superviseur compris) et les passe au cockpit en descripteurs herites (COCKPIT_FDS) : ni une pause, ni une
+// panne, ni une relance ne liberent le port ; et (b) avant d'ouvrir la fenetre ou de la rendre apres une pause, l'appli exige la PREUVE : le cockpit repond
+// HMAC-SHA256(jeton, « fitra-preuve:<port>:<nonce> ») a un nonce neuf ; le jeton ne voyage jamais.
+
+/// Les sockets d'ecoute du cockpit, tenues par l'appli. `v6` : None si la machine n'a pas d'IPv6.
+#[cfg(unix)]
+pub struct Ecoute {
+    pub port: u16,
+    pub v4: std::sync::Arc<TcpListener>,
+    pub v6: Option<std::sync::Arc<TcpListener>>,
+}
+#[cfg(unix)]
+impl Ecoute {
+    pub fn sockets(&self) -> Vec<std::sync::Arc<TcpListener>> {
+        let mut v = vec![self.v4.clone()];
+        v.extend(self.v6.clone());
+        v
+    }
+    /// COCKPIT_FDS : « <fd IPv4>,<fd IPv6> » (ou l'IPv4 seul), les numeros que l'enfant herite (processus::heriter).
+    pub fn descripteurs(&self) -> String {
+        use std::os::fd::AsRawFd;
+        self.sockets().iter().map(|s| s.as_raw_fd().to_string()).collect::<Vec<_>>().join(",")
+    }
+}
+
+/// Garde 1 bis : le port est PRIS (127.0.0.1 et [::1]) au lieu d'etre seulement trouve libre : aucune course entre le choix et le cockpit. Le prefere d'abord,
+/// puis `depart`.. ; jamais un port refuse ou exclu ; un port dont [::1] est deja tenu par un autre est saute.
+#[cfg(unix)]
+pub fn tenir_port(prefere: Option<u16>, depart: u16, exclus: &[u16]) -> Option<Ecoute> {
+    for p in prefere.into_iter().chain(depart..depart.saturating_add(200)) {
+        if PORTS_REFUSES.contains(&p) || exclus.contains(&p) {
+            continue;
+        }
+        let Ok(v4) = TcpListener::bind(("127.0.0.1", p)) else { continue };
+        match TcpListener::bind(("::1", p)) {
+            Ok(v6) => return Some(Ecoute { port: p, v4: std::sync::Arc::new(v4), v6: Some(std::sync::Arc::new(v6)) }),
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => continue,
+            Err(_) => return Some(Ecoute { port: p, v4: std::sync::Arc::new(v4), v6: None }),
+        }
+    }
+    None
+}
+
+/// L'environnement du cockpit, plus COCKPIT_FDS (les numeros des sockets herites).
+#[cfg(unix)]
+pub fn avec_les_sockets(mut e: Vec<(String, String)>, ecoute: &Ecoute) -> Vec<(String, String)> {
+    e.push(("COCKPIT_FDS".to_string(), ecoute.descripteurs()));
+    e
+}
+
+/// HMAC-SHA256 (RFC 2104), par sha2 (deja une dependance).
+pub fn hmac_sha256(cle: &[u8], message: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut k = [0u8; 64];
+    if cle.len() > 64 {
+        k[..32].copy_from_slice(&Sha256::digest(cle));
+    } else {
+        k[..cle.len()].copy_from_slice(cle);
+    }
+    let (mut ipad, mut opad) = ([0x36u8; 64], [0x5cu8; 64]);
+    for i in 0..64 {
+        ipad[i] ^= k[i];
+        opad[i] ^= k[i];
+    }
+    let interne = Sha256::new().chain_update(ipad).chain_update(message).finalize();
+    Sha256::new().chain_update(opad).chain_update(interne).finalize().into()
+}
+
+/// La preuve attendue du cockpit pour ce port et ce nonce (le meme calcul que preuveDuJeton de server.js, partie FERME jeton).
+pub fn preuve_attendue(jeton: &str, port: u16, nonce: &str) -> String {
+    hmac_sha256(jeton.as_bytes(), format!("fitra-preuve:{port}:{nonce}").as_bytes()).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// La preuve sous macOS : un nonce NEUF (16 octets de getentropy), puis preuve_avec_nonce.
+#[cfg(unix)]
+pub fn preuve_du_cockpit(port: u16, jeton: &str, attente: Duration) -> bool {
+    let mut n = [0u8; 16];
+    if unsafe { libc::getentropy(n.as_mut_ptr() as *mut libc::c_void, n.len()) } != 0 {
+        return false;
+    }
+    let nonce: String = n.iter().map(|b| format!("{b:02x}")).collect();
+    preuve_avec_nonce(port, jeton, &nonce, attente)
+}
+
+/// LE DEFI, pour toute plateforme (Windows : le code de windows/ l'appelle avant ouvrir_cockpit, avec un nonce NEUF de 32 a 128 hexadecimaux minuscules tire par
+/// l'alea du systeme). Une requete ordinaire a 127.0.0.1:<port> (GET /theme.css, en-tete X-Fitra-Nonce) ; la reponse doit porter l'en-tete X-Fitra-Preuve =
+/// HMAC-SHA256(jeton, « fitra-preuve:<port>:<nonce> ») en hexadecimal (server.js, partie FERME jeton : preuveDuJeton). Vrai seulement si c'est elle (comparee en
+/// temps constant) ; un silence, une autre reponse ou une fausse preuve : faux. Le jeton n'est jamais envoye ; le port dans le message empeche le relais.
+pub fn preuve_avec_nonce(port: u16, jeton: &str, nonce: &str, attente: Duration) -> bool {
+    let Ok(adr) = format!("127.0.0.1:{port}").parse::<SocketAddr>() else { return false };
+    let Ok(mut s) = TcpStream::connect_timeout(&adr, attente) else { return false };
+    let _ = s.set_read_timeout(Some(attente));
+    let _ = s.set_write_timeout(Some(attente));
+    if s.write_all(format!("GET /theme.css HTTP/1.0\r\nHost: 127.0.0.1:{port}\r\nX-Fitra-Nonce: {nonce}\r\nConnection: close\r\n\r\n").as_bytes()).is_err() {
+        return false;
+    }
+    let mut r = Vec::new();
+    let _ = s.take(8192).read_to_end(&mut r);
+    let t = String::from_utf8_lossy(&r);
+    if !(t.starts_with("HTTP/1.1 200 ") || t.starts_with("HTTP/1.0 200 ")) {
+        return false;
+    }
+    // l'en-tete X-Fitra-Preuve de la reponse (le nom sans casse ; seulement dans la tete, avant la ligne vide)
+    let tete = t.split("\r\n\r\n").next().unwrap_or("");
+    let Some(ligne) = tete.lines().find(|l| l.to_ascii_lowercase().starts_with("x-fitra-preuve:")) else { return false };
+    let recue = ligne["x-fitra-preuve:".len()..].trim().to_string();
+    let attendue = preuve_attendue(jeton, port, &nonce);
+    recue.len() == attendue.len() && recue.bytes().zip(attendue.bytes()).fold(0u8, |a, (x, y)| a | (x ^ y)) == 0
+}
+
+/// Attendre que le cockpit de ce port PROUVE qu'il a le jeton (a la place d'attendre_http : un squatteur repond aussi « 200 »). Some(200), ou None.
+#[cfg(unix)]
+pub fn attendre_preuve(port: u16, jeton: &str, delai: Duration) -> Option<u16> {
+    let debut = Instant::now();
+    while debut.elapsed() < delai {
+        if preuve_du_cockpit(port, jeton, Duration::from_secs(3)) {
+            return Some(200);
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    None
+}
+
+#[cfg(all(test, unix))]
+mod tests_jeton {
+    use super::*;
+
+    /// (0.1.3) Le faux cockpit des tests : il ecoute sur la socket heritee (COCKPIT_FDS) ou, sans elle, sur COCKPIT_PORT, et repond a la preuve comme server.js.
+    pub(crate) const FAUX_COCKPIT_PY: &str = r#"import os, socket, hmac, hashlib, http.server
+class H(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        b = b'faux cockpit'
+        self.send_response(200)
+        n = self.headers.get('X-Fitra-Nonce')
+        if n:
+            self.send_header('X-Fitra-Preuve', hmac.new(os.environ['COCKPIT_JETON'].encode(), ('fitra-preuve:%s:%s' % (os.environ['COCKPIT_PORT'], n)).encode(), hashlib.sha256).hexdigest())
+        self.send_header('Content-Length', str(len(b))); self.end_headers(); self.wfile.write(b)
+    def log_message(self, *a):
+        pass
+fds = os.environ.get('COCKPIT_FDS')
+if fds:
+    s = http.server.HTTPServer(('127.0.0.1', 0), H, bind_and_activate=False)
+    s.socket = socket.socket(fileno=int(fds.split(',')[0]))
+else:
+    s = http.server.HTTPServer(('127.0.0.1', int(os.environ['COCKPIT_PORT'])), H)
+s.serve_forever()
+"#;
+
+    fn hexa(o: &[u8]) -> String {
+        o.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    #[test]
+    fn hmac_sha256_suit_la_rfc_4231() {
+        assert_eq!(hexa(&hmac_sha256(&[0x0b; 20], b"Hi There")), "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7");
+        assert_eq!(hexa(&hmac_sha256(b"Jefe", b"what do ya want for nothing?")), "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
+        assert_eq!(hexa(&hmac_sha256(&[0xaa; 131], b"Test Using Larger Than Block-Size Key - Hash Key First")), "60e431591ee0b67f0d8a26aacbf5b77f8e0bc6213728c5140546040f0ee37f54", "une cle plus longue que le bloc");
+    }
+
+    /// La preuve de Rust est celle de server.js : le meme calcul, fait par node (crypto.createHmac, comme preuveDuJeton).
+    #[test]
+    fn la_preuve_de_l_appli_est_celle_du_cockpit_node() {
+        let node = ["node", "/opt/homebrew/bin/node", "/usr/local/bin/node"].iter().find(|n| std::process::Command::new(n).arg("-v").output().map(|o| o.status.success()).unwrap_or(false)).expect("node");
+        let (j, n) = (jeton_de_l_appli(), "0123456789abcdef0123456789abcdef");
+        let o = std::process::Command::new(node).args(["-e", "process.stdout.write(require('crypto').createHmac('sha256', process.argv[1]).update(`fitra-preuve:${process.argv[2]}:${process.argv[3]}`).digest('hex'))", j, "4871", n]).output().unwrap();
+        assert_eq!(String::from_utf8_lossy(&o.stdout), preuve_attendue(j, 4871, n));
+        assert_ne!(preuve_attendue(j, 4872, n), preuve_attendue(j, 4871, n), "le port est dans la preuve");
+    }
+
+    #[test]
+    fn tenir_port_prend_127_0_0_1_et_ipv6_et_personne_d_autre_ne_peut_s_y_asseoir() {
+        let e = tenir_port(Some(5301), 5301, &[]).expect("un port"); // hors de 4871..5071, ou les tests de demarrer cherchent leur port en parallele
+        assert!(e.v6.is_some(), "::1 tenu aussi");
+        for adr in ["127.0.0.1", "::1"] {
+            let r = TcpListener::bind((adr, e.port));
+            assert_eq!(r.err().map(|x| x.kind()), Some(std::io::ErrorKind::AddrInUse), "{adr}:{} est tenu", e.port);
+        }
+        let d = e.descripteurs();
+        assert_eq!(d.split(',').count(), 2, "{d}");
+        // un [::1] deja tenu par un autre : ce port est saute ; un port refuse n'est jamais pris
+        let autre = TcpListener::bind(("::1", 0)).unwrap(); // un port que tient un autre (sur ::1 seulement)
+        let q = autre.local_addr().unwrap().port();
+        let f = tenir_port(Some(q), q, &[]).unwrap();
+        assert_ne!(f.port, q);
+        drop(autre);
+        assert!(tenir_port(Some(4317), 4317, &[]).map(|x| x.port != 4317).unwrap_or(true));
+        let p = e.port;
+        drop(e);
+        assert!(TcpListener::bind(("127.0.0.1", p)).is_ok(), "temoin : rendu, il est libre");
+    }
+
+    /// Un faux serveur d'un seul coup : il lit la question et repond `reponse(nonce)`.
+    fn repondre_une_fois(reponse: impl Fn(&str) -> String + Send + 'static) -> (u16, std::thread::JoinHandle<()>) {
+        let l = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = l.local_addr().unwrap().port();
+        let h = std::thread::spawn(move || {
+            if let Ok((mut s, _)) = l.accept() {
+                let mut b = [0u8; 2048];
+                let n = s.read(&mut b).unwrap_or(0);
+                let q = String::from_utf8_lossy(&b[..n]).to_string();
+                let nonce = q.lines().find_map(|l| l.strip_prefix("X-Fitra-Nonce: ")).unwrap_or("").trim().to_string();
+                let _ = s.write_all(reponse(&nonce).as_bytes());
+            }
+        });
+        (port, h)
+    }
+
+    #[test]
+    fn la_preuve_n_est_vraie_que_pour_qui_a_le_jeton() {
+        let j = jeton_de_l_appli().to_string();
+        let corps = |p: &str| format!("HTTP/1.1 200 OK\r\nX-Fitra-Preuve: {p}\r\n\r\nsquat");
+        // le vrai : il connait le jeton (le port est celui qu'il ecoute)
+        let l = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = l.local_addr().unwrap().port();
+        let j2 = j.clone();
+        let h = std::thread::spawn(move || {
+            if let Ok((mut s, _)) = l.accept() {
+                let mut b = [0u8; 2048];
+                let n = s.read(&mut b).unwrap_or(0);
+                let q = String::from_utf8_lossy(&b[..n]).to_string();
+                let nonce = q.lines().find_map(|l| l.strip_prefix("X-Fitra-Nonce: ")).unwrap().trim().to_string();
+                let _ = s.write_all(format!("HTTP/1.1 200 OK\r\nX-Fitra-Preuve: {}\r\n\r\nfaux cockpit", preuve_attendue(&j2, port, &nonce)).as_bytes());
+            }
+        });
+        assert!(preuve_du_cockpit(port, &j, Duration::from_secs(2)), "le vrai cockpit prouve");
+        h.join().unwrap();
+        // les squatteurs : un 200 sans preuve, une preuve d'un autre jeton, une preuve relayee d'un autre port, un 401, et le silence
+        let faux: Vec<Box<dyn Fn(&str) -> String + Send>> = vec![
+            Box::new(|_| "HTTP/1.1 200 OK\r\n\r\n<html><head></head><body>squat</body></html>".into()),
+            Box::new(move |n| corps(&preuve_attendue(&"b".repeat(64), 0, n))),
+            Box::new(|_| "HTTP/1.1 401 Unauthorized\r\nX-Verrou: 1\r\n\r\n{}".into()),
+            Box::new(move |n| format!("HTTP/1.1 200 OK\r\n\r\nX-Fitra-Preuve: {}", preuve_attendue(&"b".repeat(64), 0, n))),
+        ];
+        for f in faux {
+            let (port, h) = repondre_une_fois(f);
+            assert!(!preuve_du_cockpit(port, &j, Duration::from_secs(2)), "un squatteur ne prouve rien");
+            h.join().unwrap();
+        }
+        let j3 = j.clone();
+        let (port, h) = repondre_une_fois(move |n| format!("HTTP/1.1 200 OK\r\nX-Fitra-Preuve: {}\r\n\r\n", preuve_attendue(&j3, 4999, n)));
+        assert!(!preuve_du_cockpit(port, &j, Duration::from_secs(2)), "une preuve relayee depuis un autre port ne vaut pas");
+        h.join().unwrap();
+        let muet = TcpListener::bind(("127.0.0.1", 0)).unwrap(); // une socket tenue, personne n'accepte : la pause
+        let debut = Instant::now();
+        assert!(!preuve_du_cockpit(muet.local_addr().unwrap().port(), &j, Duration::from_millis(500)));
+        assert!(debut.elapsed() < Duration::from_secs(3), "le silence ne bloque pas");
+    }
+
+    /// demarrer exige la PREUVE, plus un simple code < 500 : un « cockpit » qui repond 200 a tout sans connaitre le jeton (un squatteur) est refuse.
+    #[test]
+    fn demarrer_refuse_un_cockpit_qui_repond_sans_prouver() {
+        let s = tempfile::tempdir().unwrap();
+        let d = tests::installation_factice(s.path());
+        std::fs::write(s.path().join("faux-cockpit.py"), FAUX_COCKPIT_PY.replace("if n:", "if False:")).unwrap();
+        assert!(std::fs::read_to_string(s.path().join("faux-cockpit.py")).unwrap().contains("if False:"));
+        let r = demarrer(&d, &crate::sources::tests::table(), Some(4991), Duration::from_secs(3), None);
+        assert!(matches!(r, Err(ErreurDemarrage::NeRepondPas { .. })), "un 200 sans preuve n'est pas notre cockpit : {:?}", r.as_ref().err());
+    }
+
+    /// I1 de bout en bout : le VRAI `demarrer` (faux cockpit qui ecoute sur la socket heritee et prouve). Pendant une PAUSE, personne ne peut prendre le port
+    /// (127.0.0.1 ni ::1) et la preuve echoue (la fenetre ne revient pas) ; apres « Reprendre », le meme port, la meme socket, et la preuve revient.
+    #[test]
+    fn en_pause_le_port_reste_a_l_appli_et_la_reprise_doit_prouver() {
+        let s = tempfile::tempdir().unwrap();
+        let d = tests::installation_factice(s.path());
+        let l = demarrer(&d, &crate::sources::tests::table(), Some(4981), Duration::from_secs(10), None).unwrap();
+        let env = std::fs::read_to_string(d.maison().join("env.txt")).unwrap();
+        assert!(env.lines().any(|x| x.starts_with("COCKPIT_FDS=") && x.contains(',')), "{env}");
+        assert_eq!(l.code_http, 200, "demarrer a eu la preuve");
+        let j = jeton_de_l_appli();
+        assert!(preuve_du_cockpit(l.port, j, Duration::from_secs(2)));
+        l.pause();
+        for adr in ["127.0.0.1", "::1"] {
+            assert_eq!(TcpListener::bind((adr, l.port)).err().map(|x| x.kind()), Some(std::io::ErrorKind::AddrInUse), "en pause, {adr}:{} reste a l'appli", l.port);
+        }
+        assert!(!preuve_du_cockpit(l.port, j, Duration::from_millis(500)), "en pause : pas de preuve, la fenetre reste a l'abri");
+        l.reprendre();
+        assert_eq!(attendre_preuve(l.port, j, Duration::from_secs(10)), Some(200), "la reprise prouve, sur le meme port");
+        let p = l.port;
+        l.arreter();
+        drop(l);
+        assert!(TcpListener::bind(("127.0.0.1", p)).is_ok(), "temoin : l'appli arretee, le port est rendu");
+    }
+
+    fn est_hexa_64(j: &str) -> bool {
+        j.len() == 64 && j.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    }
+
+    #[test]
+    fn le_jeton_fait_64_hexadecimaux_et_reste_le_meme_pour_la_vie_de_l_appli() {
+        let a = jeton_de_l_appli();
+        assert!(est_hexa_64(a), "{a}");
+        let fils: Vec<String> = (0..8).map(|_| std::thread::spawn(|| jeton_de_l_appli().to_string())).map(|t| t.join().unwrap()).collect();
+        assert!(fils.iter().all(|j| j == a), "le meme jeton depuis chaque fil : {fils:?}");
+        assert_eq!(jeton_de_l_appli(), a, "stable");
+        assert_ne!(a, &"0".repeat(64), "temoin : pas un jeton nul");
+    }
+
+    #[test]
+    fn l_environnement_du_cockpit_porte_le_jeton_et_celui_du_demon_non() {
+        let d = Dossiers::nouveau(Path::new("/tmp/Fitra"));
+        let t = crate::sources::tests::table();
+        let c = environnement_du_cockpit(&d, &t, &[("COCKPIT_PORT", "4871".into())]);
+        let n: Vec<_> = c.iter().filter(|(k, _)| k == "COCKPIT_JETON").collect();
+        assert_eq!(n.len(), 1, "une seule fois : {c:?}");
+        assert_eq!(n[0].1, jeton_de_l_appli());
+        assert!(environnement(&d, &t, &[]).iter().all(|(k, _)| k != "COCKPIT_JETON"), "temoin : l'environnement commun (demon, Ollama) ne l'a pas");
+    }
+
+    /// Le VRAI `demarrer` (installation factice : le « node » note son environnement) : le cockpit recoit COCKPIT_JETON, le meme que la
+    /// fenetre ; le demon et Ollama, non ; un second demarrage (une relance) donne le meme. Port prefere a part (4955) : les autres tests
+    /// qui lancent un faux cockpit partent de 4871 sous leur propre verrou.
+    #[test]
+    fn demarrer_donne_le_jeton_au_cockpit_seul_et_le_meme_a_la_relance() {
+        let mut vus = vec![];
+        for _ in 0..2 {
+            let s = tempfile::tempdir().unwrap();
+            let d = tests::installation_factice(s.path());
+            let l = demarrer(&d, &crate::sources::tests::table(), Some(4955), Duration::from_secs(10), None).unwrap();
+            let debut = Instant::now();
+            while debut.elapsed() < Duration::from_secs(5) && !(d.maison().join("env-demon.txt").exists() && d.maison().join("env-ollama.txt").exists()) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let lire = |f: &str| std::fs::read_to_string(d.maison().join(f)).unwrap();
+            let (cockpit, demon, ollama) = (lire("env.txt"), lire("env-demon.txt"), lire("env-ollama.txt"));
+            l.arreter();
+            let j: Vec<&str> = cockpit.lines().filter_map(|x| x.strip_prefix("COCKPIT_JETON=")).collect();
+            assert_eq!(j.len(), 1, "{cockpit}");
+            assert!(est_hexa_64(j[0]) && j[0] == jeton_de_l_appli(), "{}", j[0]);
+            assert!(!demon.contains("COCKPIT_JETON") && !ollama.contains("COCKPIT_JETON"), "ni le demon ni Ollama : {demon}\n{ollama}");
+            vus.push(j[0].to_string());
+        }
+        assert_eq!(vus[0], vus[1], "une relance reprend le meme jeton");
+    }
+
+    #[test]
+    fn un_port_dont_ipv6_est_pris_n_est_pas_libre() {
+        let Ok(tenu) = TcpListener::bind(("::1", 0)) else { panic!("pas d'IPv6 sur cette machine : la garde n'y est pas mesurable") };
+        let p = tenu.local_addr().unwrap().port();
+        assert!(!ipv6_libre(p), "[::1]:{p} est tenu");
+        drop(tenu);
+        assert!(ipv6_libre(p), "temoin : rendu, il est libre");
+    }
+
+    #[test]
+    fn le_script_pour_windows_ne_vise_que_127_0_0_1() {
+        let j = jeton_de_l_appli();
+        let w = script_du_jeton_pour(4871, j, false).unwrap();
+        assert!(w.contains("var origines = [\"http://127.0.0.1:4871\"];") && !w.contains("localhost"), "{w}");
+        assert_eq!(script_du_jeton_pour(4871, j, true), script_du_jeton(4871, j), "temoin : le Mac garde les deux origines");
+        assert!(script_du_jeton_pour(4871, "abc", false).is_none());
+    }
+
+    #[test]
+    fn le_script_refuse_un_jeton_qui_n_est_pas_de_l_hexadecimal() {
+        assert!(script_du_jeton(4871, &"a".repeat(64)).is_some());
+        for faux in ["", "abc", &"A".repeat(64), &format!("{}\"; alert(1); \"", "a".repeat(64)), &"g".repeat(64)] {
+            assert!(script_du_jeton(4871, faux).is_none(), "{faux}");
+        }
+    }
+
+    /// Le script JOUE par node dans un faux document : la meta n'est posee que sur les deux origines du cockpit (son port), jamais
+    /// ailleurs ; et aussi quand le document n'a pas encore d'element racine (WebView2 : le script passe avant tout).
+    #[test]
+    fn le_script_ne_pose_la_meta_que_sur_l_origine_du_cockpit() {
+        let jeton = jeton_de_l_appli();
+        let script = script_du_jeton(4871, jeton).unwrap();
+        let banc = r#"
+const vm = require('node:vm');
+const script = require('node:fs').readFileSync(process.argv[2], 'utf8');
+const jouer = (origine, racine) => {
+  const metas = [];
+  let obs = null;
+  const el = (tag) => ({ tag, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; }, appendChild(c) { metas.push(c); } });
+  const document = { head: null, documentElement: racine ? el('html') : null,
+    querySelector: (s) => metas.find((m) => s === 'meta[name="cockpit-jeton"]' && m.attrs.name === 'cockpit-jeton') || null,
+    createElement: el };
+  const ctx = { window: { location: { origin: origine } }, document, MutationObserver: function (f) { this.observe = () => { obs = f; }; this.disconnect = () => { obs = null; }; } };
+  vm.runInNewContext(script, ctx);
+  if (!racine && obs) { document.documentElement = el('html'); obs(); }
+  return metas.map((m) => m.attrs.content || '').join(',');
+};
+const r = {};
+for (const [o, racine] of [['http://127.0.0.1:4871', true], ['http://localhost:4871', true], ['http://127.0.0.1:4871', false],
+  ['http://localhost:4872', true], ['http://127.0.0.1:48710', true], ['https://localhost:4871', true], ['https://exemple.org', true], ['null', true], ['http://[::1]:4871', true]]) r[o + (racine ? '' : ' sans racine')] = jouer(o, racine);
+process.stdout.write(JSON.stringify(r));
+"#;
+        let dir = tempfile::tempdir().unwrap();
+        let (fb, fs_) = (dir.path().join("banc.js"), dir.path().join("script.js"));
+        std::fs::write(&fb, banc).unwrap();
+        std::fs::write(&fs_, &script).unwrap();
+        let node = ["node", "/opt/homebrew/bin/node", "/usr/local/bin/node"].iter().find(|n| std::process::Command::new(n).arg("-v").output().map(|o| o.status.success()).unwrap_or(false)).expect("node est necessaire a ce test");
+        let o = std::process::Command::new(node).arg(&fb).arg(&fs_).output().unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        let r: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
+        for k in ["http://127.0.0.1:4871", "http://localhost:4871", "http://127.0.0.1:4871 sans racine"] {
+            assert_eq!(r[k], jeton, "{k} : {r}");
+        }
+        for k in ["http://localhost:4872", "http://127.0.0.1:48710", "https://localhost:4871", "https://exemple.org", "null", "http://[::1]:4871"] {
+            assert_eq!(r[k], "", "{k} ne recoit rien : {r}");
+        }
+    }
 }

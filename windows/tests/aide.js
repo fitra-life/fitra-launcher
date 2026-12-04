@@ -1,6 +1,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 
 const RACINE = process.env.FITRA_RACINE || path.resolve(__dirname, '..', '..');
 
@@ -172,4 +173,22 @@ function echecsDuTap(sortie) {
 const COPIE_PUBLIQUE = fs.existsSync(path.join(RACINE, "REUSE.toml"));
 function testSiPresent(test, ...fichier) { return COPIE_PUBLIQUE && !fs.existsSync(chemin(...fichier)) ? test.skip : test; }
 
-module.exports = { COPIE_PUBLIQUE, testSiPresent, RACINE, chemin, lire, lireOctets, lireScript, SCRIPTS, FICHIERS_LIVRES, LISTE_LOCALE, LISTE_ESSAI, listeDesNoms, nomsGardes, LISTE_ABSENTE, masque, chainesDoubles, litteraux, accoladeFermante, fonctions, etapes, sources, echecsDuTap };
+const DOSSIERS_TEMP = [];
+let nettoyageInscrit = false;
+function effacerDossiersTemp() {
+  while (DOSSIERS_TEMP.length) {
+    const d = DOSSIERS_TEMP.pop();
+    try { fs.rmSync(d, { recursive: true, force: true }); } catch (e) {  }
+  }
+}
+function dossierTemp(prefixe) {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), prefixe));
+  DOSSIERS_TEMP.push(d);
+  if (!nettoyageInscrit) {
+    nettoyageInscrit = true;
+    process.on('exit', effacerDossiersTemp);
+  }
+  return d;
+}
+
+module.exports = { dossierTemp, effacerDossiersTemp, COPIE_PUBLIQUE, testSiPresent, RACINE, chemin, lire, lireOctets, lireScript, SCRIPTS, FICHIERS_LIVRES, LISTE_LOCALE, LISTE_ESSAI, listeDesNoms, nomsGardes, LISTE_ABSENTE, masque, chainesDoubles, litteraux, accoladeFermante, fonctions, etapes, sources, echecsDuTap };

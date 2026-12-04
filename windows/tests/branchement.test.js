@@ -109,7 +109,10 @@ test("branchement : le cockpit de Windows n'a aucun processus a l'appli : un sup
   assert.match(e, /fil: Mutex::new\(None\)/);
   const d = corps(installateur(), 'demarrer');
   assert.match(d, /exe::port_si_installe/);
-  assert.ok(d.indexOf('exe::repond(port, delai)') > 0 && d.indexOf('exe::repond(port, delai)') < d.indexOf('Ok(lance_exterieur(port))'), "il attend que le cockpit reponde avant de le dire demarre");
+  const r = 'exe::repond(adresse, delai.saturating_sub(debut.elapsed()))';
+  assert.ok(d.indexOf(r) > 0 && d.indexOf(r) < d.indexOf('Ok(lance_exterieur(port))'), "il attend que le cockpit reponde avant de le dire demarre");
+  assert.ok(!/repond\(port/.test(d) && !/127, 0, 0, 1|127\.0\.0\.1/.test(d), "il n'attend jamais sur la boucle de Windows (en NAT, rien n'y ecoute pour le cockpit, ou le port d'un autre compte)");
+  assert.ok(d.indexOf('super::jeton::adresse_amont(port)') > 0 && d.indexOf('super::jeton::adresse_amont(port)') < d.indexOf(r), "l'adresse vient du relais (IP de la VM en NAT, boucle en miroir), avant l'attente");
 });
 
 const hors = (v) => JSON.parse(JSON.stringify(v));
@@ -127,13 +130,13 @@ function messagePasDArret() {
   assert.ok(m, 'MESSAGE_PAS_D_ARRET introuvable');
   return m[1];
 }
-function remplir(installe, reprise) {
+function remplir(installe, reprise, miseANiveau = false) {
   const e = rs('windows', 'exe.rs');
   const ids = JSON.parse(`[${e.match(/pub const ETAPES: \[&str; 11\] = \[([^\]]+)\]/)[1]}]`);
   const noms = JSON.parse(`[${e.match(/pub const NOMS_ETAPES: \[&str; 11\] = \[([\s\S]*?)\];/)[1].replace(/,\s*$/, '')}]`);
   assert.equal(ids.length, noms.length);
   const o = Object.fromEntries(ids.map((id, i) => [id, noms[i]]));
-  return scriptPage().replace('__INSTALLE__', String(installe)).replace('__REPRISE__', String(reprise)).replace('__NOMS__', JSON.stringify(o)).replace('__PAS_D_ARRET__', JSON.stringify(messagePasDArret()));
+  return scriptPage().replace('__INSTALLE__', String(installe)).replace('__REPRISE__', String(reprise)).replace('__MISE_A_NIVEAU__', String(miseANiveau)).replace('__NOMS__', JSON.stringify(o)).replace('__PAS_D_ARRET__', JSON.stringify(messagePasDArret()));
 }
 function scriptDeLaPage() {
   const html = A.lire('ui', 'installateur.html');
@@ -151,7 +154,7 @@ function element(id, balise = 'div') {
   };
   return e;
 }
-async function page({ installe = false, reprise = false, acceptation = true } = {}) {
+async function page({ installe = false, reprise = false, acceptation = true, miseANiveau = false } = {}) {
   const el = Object.fromEntries([...A.lire('ui', 'installateur.html').matchAll(/<[a-z][a-z0-9]*\b[^>]*\bid="([^"]+)"[^>]*>/g)].map((m) => { const e = element(m[1]); e.hidden = /\shidden(\s|>|$)/.test(m[0]); return [m[1], e]; }));
   const $ = (id) => el[id];
   const invoques = [];
@@ -173,7 +176,7 @@ async function page({ installe = false, reprise = false, acceptation = true } = 
     core: { invoke: async (n) => { invoques.push(n); if (!(n in reponses)) throw new Error(`commande inattendue : ${n}`); return reponses[n]; } },
     event: { emit: async (n, p) => { emis.push([n, p]); }, listen: (n, f) => { (ecoute[n] = ecoute[n] || []).push(f); return Promise.resolve(() => {}); } },
   };
-  vm.runInContext(remplir(installe, reprise), ctx, { filename: 'SCRIPT_PAGE' });
+  vm.runInContext(remplir(installe, reprise, miseANiveau), ctx, { filename: 'SCRIPT_PAGE' });
   vm.runInContext(scriptDeLaPage(), ctx, { filename: 'ui/installateur.html' });
   for (const f of charge) f();
   await attendre();
@@ -291,6 +294,40 @@ test("page : installe (la charte refaite), « Commencer » demarre le cockpit ; 
   assert.equal(r.el['install-barre'].style.width, '50%');
 });
 
+test("page : mise a niveau (une mise a jour de l'appli a apporte un code neuf) : la progression d'emblee, « Commencer » rejoue le script SANS prenom, jamais le cockpit direct ; temoin installe", async () => {
+  const p = await page({ installe: true, miseANiveau: true });
+  assert.deepEqual(hors(p.emis), [], 'le Rust lance la mise a niveau lui-meme (les deux gestes faits) : la page n emet rien a l ouverture');
+  assert.match(p.el['install-texte'].textContent, /mets Fitra à jour/);
+  assert.match(p.el['install-texte'].textContent, /mémoire/);
+  p.voir("aller('accueil', { racine: true })");
+  p.envoyer('fitra-windows-montrer', null);
+  assert.deepEqual(p.visibles(), ['installation'], 'la progression du Rust remonte par-dessus l accueil du Mac');
+  p.el.retour.onclick();
+  assert.equal(p.el['arret-oui'].hidden, true, 'pendant la mise a niveau, « Retour » dit qu elle continue');
+  const q = await page({ installe: true, miseANiveau: true, acceptation: true });
+  await q.voir('commencer()');
+  assert.deepEqual(hors(q.emis), [['fitra-windows-installer', { createur: '' }]], 'le script se rejoue, jamais « demarrer » ni le prenom');
+  assert.deepEqual(q.visibles(), ['installation']);
+  const t = await page({ installe: true });
+  await t.voir('commencer()');
+  assert.deepEqual(hors(t.emis), [['fitra-windows-demarrer', {}]]);
+  assert.equal(t.el['install-texte'].textContent.includes('mets Fitra à jour'), false);
+});
+
+test("branchement : la mise a niveau saute le cockpit direct, n'est decidee qu'installe et hors reprise, et ne part seule qu'apres les deux gestes", () => {
+  const f = corps(installateur(), 'fenetre');
+  assert.match(f, /let mise_a_niveau = !reprise && installe\.is_some\(\) && super::maj::mise_a_niveau_requise\(&appli\.support\);/);
+  assert.match(f, /let port = installe\.filter\(\|_\| !mise_a_niveau\);/, 'en mise a niveau, aucun port : le cockpit direct ne s ouvre pas');
+  assert.match(f, /script_page\(installe\.is_some\(\), reprise, mise_a_niveau\)/);
+  const seul = f.indexOf('if mise_a_niveau && crate::acceptation::valide(&d) {');
+  assert.ok(seul > 0 && f.indexOf('installer_depuis_la_page(&h, &a, "")', seul) > seul, 'sans prenom, apres la porte des deux gestes (installer_depuis_la_page la repasse)');
+  assert.match(corps(installateur(), 'script_page'), /\.replace\("__MISE_A_NIVEAU__", if mise_a_niveau \{ "true" \} else \{ "false" \}\)/);
+  const c = corps(installateur(), 'cli');
+  assert.ok(c.indexOf('super::maj::cli(args)') >= 0 && c.indexOf('super::maj::cli(args)') < c.indexOf('exe::aiguiller(args)'), 'la garde de la pose passe avant l aiguillage de l installateur');
+  assert.match(rs('windows', 'mod.rs'), /^pub mod maj;$/m);
+  assert.match(rs('windows', 'mod.rs'), /^pub mod maj_logique;$/m);
+});
+
 test("page : le Rust envoie « montrer » avant chaque pas, et la fin heureuse ferme l'installateur apres « pret », comme sur Mac", () => {
   const t = installateur();
   assert.match(corps(t, 'montrer_page'), /app\.emit\("fitra-windows-montrer", \(\)\);\s*let _ = app\.emit\("fitra-etape", page\(p\)\);/);
@@ -314,7 +351,9 @@ test("branchement : « Lire en ligne » passe par l'Explorateur de SystemRoot so
   const suffixe = f.indexOf('    } #[cfg(windows)] return windows::installateur::ouvrir_page(&page);\n');
   const mac = f.indexOf('std::process::Command::new("/usr/bin/open")');
   assert.ok(garde > 0 && suffixe > garde && mac > suffixe, 'la garde, puis la jumelle de Windows, puis le open du Mac');
-  assert.equal((l.match(/windows::installateur::ouvrir_page/g) || []).length, 1);
+  assert.equal((l.match(/windows::installateur::ouvrir_page/g) || []).length, 2);
+  assert.equal(l.split('\n').filter((x) => x.includes('windows::installateur::ouvrir_page(PAGE_TELECHARGEMENT)')).join('\n'), 'fn maj_telecharger() -> Result<(), String> { #[cfg(windows)] return windows::installateur::ouvrir_page(PAGE_TELECHARGEMENT);');
+  assert.match(l, /^pub const PAGE_TELECHARGEMENT: &str = "https:\/\/fitra\.life\/";$/m);
   const o = corps(installateur(), 'ouvrir_page');
   assert.match(o, /exe::commande_navigateur\(std::env::var\("SystemRoot"\)\.ok\(\)\.as_deref\(\), page\)\?/);
   assert.match(o, /commande\(&c, false\)[^\n]*\.spawn\(\)/, "lancee sans attendre (l'Explorateur rend 1 meme quand il ouvre la page)");

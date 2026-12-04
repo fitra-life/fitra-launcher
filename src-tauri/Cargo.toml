@@ -1,6 +1,6 @@
 [package]
 name = "fitra-logiciel"
-version = "0.1.2"
+version = "0.1.5"
 edition = "2021"
 description = "Preuve 1 du lot 2 : l'enveloppe Tauri de Fitra (Mac arm64, non signee)"
 
@@ -20,6 +20,11 @@ libc = "0.2"
 # la console. La version 0.61 est deja dans Cargo.lock (tauri, tokio, tray-icon la tirent) : aucun paquet de plus.
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security", "Win32_System_Console", "Win32_System_JobObjects", "Win32_System_Threading"] }
+# La fenetre du cockpit sous Windows (src/windows/relais.rs) : WebView2 donne ses requetes a l'appli, qui les relaie au cockpit et rend
+# la reponse EN FLUX par un IStream a elle (#[implement] de windows-core). Les memes versions et fonctions que wry 0.57.4 : aucun paquet neuf.
+webview2-com = "0.39"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_System_Com"] }
+windows-core = "0.62"
 
 [dev-dependencies]
 minisign = "0.7"

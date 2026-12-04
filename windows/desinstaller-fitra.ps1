@@ -99,13 +99,13 @@ if ($distroNotre -and -not $SansExport) {
 }
 
 Retrait 'services' 'Arreter les services de Fitra' -Present {
-  return ($distroNotre -and ((Wsl @('--list', '--running', '--quiet')).Sortie -split "`n" | ForEach-Object { $_.Trim() }) -contains $NomDistro)
+  return ($distroNotre -and ((Wsl @('--list', '--running', '--quiet') -Delai $DelaiWsl).Sortie -split "`n" | ForEach-Object { $_.Trim() }) -contains $NomDistro)
 } -Retirer {
   if ($null -ne $Table) {
     $services = (@($Table.wsl.services) | Where-Object { $_ -match '^[A-Za-z0-9@._-]+$' }) -join ' '
     if ($services) { Dans-Distro ('systemctl --user stop ' + $services) | Out-Null }
   }
-  Wsl @('--terminate', $NomDistro) | Out-Null
+  Wsl @('--terminate', $NomDistro) -Delai $DelaiWsl | Out-Null
 }
 
 foreach ($cle in @('Garder', 'Ollama', 'Reprise')) {

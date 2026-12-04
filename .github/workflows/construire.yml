@@ -369,7 +369,7 @@ jobs:
               [IO.File]::WriteAllText($fichierPy, (($py -split "`r?`n") -join "`n") + "`n", (New-Object System.Text.UTF8Encoding($false)))
               $pyLinux = ((& wsl.exe -d Fitra -u root --exec wslpath -a $fichierPy) -join '').Trim()
               $portCockpit = [string](Get-Content (Join-Path $dossierFitra 'installation.json') -Raw | ConvertFrom-Json).ports.cockpit
-              $sortiePy = (& wsl.exe -d Fitra -u fitra --cd ~ --exec bash -lc ('cd ~/Desktop/anamnese && COCKPIT_PORT=' + $portCockpit + ' JARVIS_DIR=$HOME/AIOS/jarvis .venv/bin/python ' + $pyLinux)) -join "`n"
+              $sortiePy = (& wsl.exe -d Fitra -u fitra --cd ~ --exec bash -lc ('cd ~/Desktop/anamnese && COCKPIT_PORT=' + $portCockpit + ' JARVIS_DIR=$HOME/AIOS/jarvis ~/.fitra/bin/fitra-service .venv/bin/python ' + $pyLinux)) -join "`n"
               $sortiePy | Out-File -Encoding utf8 proofs-complete\first-answer.json
               $rep = $null
               try { $rep = ($sortiePy -split "`n" | Where-Object { $_.Trim().StartsWith('{') } | Select-Object -Last 1) | ConvertFrom-Json } catch { }
