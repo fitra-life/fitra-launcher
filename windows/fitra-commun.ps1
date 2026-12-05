@@ -35,6 +35,8 @@ $NomDistro = 'Fitra'
 $Utilisateur = 'fitra'
 $Marqueur = '/etc/fitra-distro'
 $JetonWsl = '.config/fitra-jeton'
+$PontEntree = 'IFS=; set -f; f=$1; shift; cd ~' + $Utilisateur + ' && exec runuser -u ' + $Utilisateur + ' -- $@ < $f'
+$PontSortie = 'IFS=; set -f; f=$1; shift; cd ~' + $Utilisateur + ' && exec runuser -u ' + $Utilisateur + ' -- $@ > $f'
 $TachesNoms = @{ Garder = 'Fitra - garder WSL'; Ollama = 'Fitra - Ollama'; Reprise = 'Fitra - reprise installation' }
 $RegleFeu = 'Fitra - Ollama depuis WSL'
 
@@ -235,7 +237,24 @@ function Wsl {
 
 function Dans-Distro {
   param([string]$Commande, [string]$Qui = $Utilisateur, [switch]$Afficher, [int]$Delai = 0)
-  return (Wsl @('-d', $NomDistro, '-u', $Qui, '--exec', 'bash', '-lc', $Commande) -Afficher:$Afficher -Delai $Delai)
+  return (Wsl @('-d', $NomDistro, '-u', $Qui, '--cd', '~', '--exec', 'bash', '-lc', $Commande) -Afficher:$Afficher -Delai $Delai)
+}
+
+function Pont-Entree {
+  param([string]$CheminLinux, [string[]]$Commande)
+  return (Wsl (@('-d', $NomDistro, '-u', 'root', '--cd', '/', '--exec', 'sh', '-c', $PontEntree, 'sh', $CheminLinux) + $Commande))
+}
+
+function Pont-Sortie {
+  param([string]$CheminLinux, [string[]]$Commande)
+  return (Wsl (@('-d', $NomDistro, '-u', 'root', '--cd', '/', '--exec', 'sh', '-c', $PontSortie, 'sh', $CheminLinux) + $Commande))
+}
+
+function Vers-Fitra {
+  param([string]$Fichier, [string]$Vers)
+  $r = Pont-Entree (Chemin-Linux $Fichier) @('dd', ('of=' + $Vers), 'bs=1M', 'status=none')
+  if ($r.Code -ne 0) { throw "Copie de $(Split-Path -Leaf $Fichier) dans la distribution : code $($r.Code) : $($r.Sortie)" }
+  return $Vers
 }
 
 function Distros-Connues {
@@ -331,10 +350,10 @@ function Sauvegarder-Donnees {
   $cible = Chemin-Linux $tar
   $chemins = @($Table.sauvegarde.chemins_wsl)
   foreach ($c in $chemins) { if ($c -notmatch '^[A-Za-z0-9._/-]+$' -or $c -match '\.\.' -or $c.StartsWith('/')) { throw "Chemin de sauvegarde refuse : $c" } }
-  $commande = @('-d', $NomDistro, '-u', $Utilisateur, '--cd', '~', '--exec', 'tar', '-cf', $cible, '--ignore-failed-read', ('--exclude=' + $JetonWsl), ('--exclude=' + $JetonWsl + '/*')) + $chemins
-  $r = Wsl $commande
+  $commande = @('tar', '-cf', '-', '--ignore-failed-read', ('--exclude=' + $JetonWsl), ('--exclude=' + $JetonWsl + '/*')) + $chemins
+  $r = Pont-Sortie $cible $commande
   if ($r.Code -ne 0) { throw "La sauvegarde a echoue (tar, code $($r.Code)) : $($r.Sortie)" }
-  $liste = Wsl @('-d', $NomDistro, '-u', $Utilisateur, '--exec', 'tar', '-tf', $cible)
+  $liste = Pont-Entree $cible @('tar', '-tf', '-')
   if ($liste.Code -ne 0) { throw "La sauvegarde est illisible (tar -t, code $($liste.Code)) : je refuse de continuer sans copie sure de la memoire." }
   if (-not $liste.Sortie.Trim()) {
     Remove-Item -LiteralPath $tar -Force
@@ -361,7 +380,7 @@ function Restaurer-Donnees {
   param([string]$Dossier)
   $tar = Join-Path $Dossier 'donnees.tar'
   $source = Chemin-Linux $tar
-  $r = Wsl @('-d', $NomDistro, '-u', $Utilisateur, '--cd', '~', '--exec', 'tar', '-xf', $source, ('--exclude=' + $JetonWsl), ('--exclude=' + $JetonWsl + '/*'))
+  $r = Pont-Entree $source @('tar', '-xf', '-', ('--exclude=' + $JetonWsl), ('--exclude=' + $JetonWsl + '/*'))
   if ($r.Code -ne 0) { throw "La restauration a echoue (tar, code $($r.Code)) : $($r.Sortie)" }
   Journal "Profil et memoire restaures depuis $Dossier"
 }

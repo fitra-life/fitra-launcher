@@ -64,7 +64,7 @@ pub fn fichier_reglages(dossier: &Path) -> PathBuf {
     dossier.join("reglages.json")
 }
 
-/// Le reglage : absent = allume (decision d'Ahmed) ; present mais illisible = ETEINT.
+/// Le reglage : absent = allume (decision du proprietaire du projet) ; present mais illisible = ETEINT.
 pub fn lire(dossier: &Path) -> Reglages {
     match std::fs::read_to_string(fichier_reglages(dossier)) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Reglages::default(),
@@ -107,11 +107,11 @@ pub fn a_proposer(version: &str, r: &Reglages, automatique: bool) -> bool {
     !(automatique && r.version_ecartee.as_deref() == Some(version))
 }
 
-// ---------- les phrases (fr, en, ar) : A VALIDER par Ahmed ----------
+// ---------- les phrases (fr, en, ar) : A VALIDER par le proprietaire du projet ----------
 pub const LANGUES: [&str; 3] = ["fr", "en", "ar"];
 
 /// Chaque phrase dans les trois langues, dans l'ordre de `LANGUES`. `{v}` = la version proposee, `{a}` = la version d'avant.
-/// A VALIDER (Ahmed) : toutes.
+/// A VALIDER (proprietaire du projet) : toutes.
 pub const TEXTES: &[(&str, [&str; 3])] = &[
     ("titre", ["Mise à jour de Fitra", "Fitra update", "تحديث Fitra"]),
     ("chercher", ["Chercher une mise à jour", "Check for an update", "البحث عن تحديث"]),
@@ -190,7 +190,7 @@ mod tests {
     #[test]
     fn la_premiere_verification_vient_deux_minutes_apres_l_ouverture() {
         let r = Reglages::default();
-        assert!(r.auto, "allume par defaut (decision d'Ahmed)");
+        assert!(r.auto, "allume par defaut (decision du proprietaire du projet)");
         assert_eq!(prochaine(&r, T0, T0), Some(T0 + 120));
         assert!(!est_due(&r, T0, T0 + 119));
         assert!(est_due(&r, T0, T0 + 120));

@@ -1,7 +1,8 @@
 # The automatic update of the Fitra launcher on Windows, proven end to end on a Windows runner, with no secret and no environment.
 # Everything it uses is in this repository or published on fitra.life: the published setups (their sha256 and size in
-# .github/ci/maj-auto.json), the published tables (checked against their minisign signature by .github/ci/table-publiee.js), and two
-# test builds of this launcher (the "essai" feature: its test hooks read FITRA_MAJ_* only in such a build, never in a release).
+# .github/ci/maj-auto.json), the published tables (checked against their minisign signature by .github/ci/table-publiee.js; for a version
+# that published none, the table inside its published setup, checked the same way), and two test builds of this launcher
+# (the "essai" feature: its test hooks read FITRA_MAJ_* only in such a build, never in a release).
 # Throwaway material only: a test code signing certificate made on the runner (and its root, trusted on this runner only), and two
 # minisign keys drawn in memory by .github/ci/maj-essai.js (never written; only the public test key is).
 # What is proven: a published Fitra installed with its model and a memory; the real published setup judged with revocation against the
@@ -62,16 +63,43 @@ jobs:
           if [ -f logs/icons/icon.png ]; then cp logs/icons/icon.png src-tauri/icons/icon.png; fi
           npx --yes @tauri-apps/cli@2.12.6 icon src-tauri/icons/tray.svg --output logs/tray --png 44 2>&1 | tee -a logs/icons.log
           cp logs/tray/*.png src-tauri/icons/tray.png
-      - name: The published tables of the start and of the code upgrade, checked against their minisign signature
+      - name: The tables of the start and of the code upgrade - the published table, or the one in the published setup of a version that published none
+        # A version that publishes sources-<V>.json lists it in its signed SHA256SUMS: that table is used. A version that does not (0.1.4)
+        # has its table only as the resource windows\sources.json of its setup: the setup of .github/ci/maj-auto.json (sha256 and size)
+        # is opened by 7-Zip (in the Windows runner image), its one windows\sources.json is taken, and table-publiee.js --setup accepts it
+        # only if SHA256SUMS is signed by a key of this repository, lists that setup with its sha256, and lists the code and the deps of
+        # the table with the sha256 the table gives them.
         run: |
           start=$(node -p "require('./.github/ci/maj-auto.json').start.version")
           pub=$(node -p "require('./.github/ci/maj-auto.json').published.version")
           for v in "$start" "$pub"; do
             mkdir -p "table-$v"
-            for f in SHA256SUMS SHA256SUMS.minisig "sources-$v.json"; do
-              curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -o "table-$v/$f" "https://fitra.life/telechargements/windows/$v/$f" || { echo "::error::the published table $v cannot be downloaded"; exit 1; }
+            for f in SHA256SUMS SHA256SUMS.minisig; do
+              # the site names the checksums SHA256SUMS-<V> (and their signature SHA256SUMS-<V>.minisig) since 0.1.1; 0.1.0 has the bare name
+              servi="${f/#SHA256SUMS/SHA256SUMS-$v}"
+              curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -o "table-$v/$f" "https://fitra.life/telechargements/windows/$v/$servi" || curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -o "table-$v/$f" "https://fitra.life/telechargements/windows/$v/$f" || { echo "::error::the published checksums of $v cannot be downloaded"; exit 1; }
             done
-            node .github/ci/table-publiee.js "table-$v" "$v" windows/sources.json "essai/sources-$v.json" 2>&1 | tee -a logs/tables.txt
+            if grep -q "  sources-$v\.json\$" "table-$v/SHA256SUMS"; then
+              curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -o "table-$v/sources-$v.json" "https://fitra.life/telechargements/windows/$v/sources-$v.json" || { echo "::error::the published table $v cannot be downloaded"; exit 1; }
+              node .github/ci/table-publiee.js "table-$v" "$v" windows/sources.json "essai/sources-$v.json" 2>&1 | tee -a logs/tables.txt
+            else
+              setup="table-$v/Fitra_${v}_x64-setup.exe"
+              attendu=$(V="$v" node -p "const c = require('./.github/ci/maj-auto.json'); const d = [c.start, c.published].find((x) => x.version === process.env.V); if (!d) throw new Error('no setup of ' + process.env.V + ' in maj-auto.json'); [d.setup_url, d.setup_sha256, d.setup_size].join(' ')")
+              read -r url somme taille <<< "$attendu"
+              [ "$url" = "https://fitra.life/telechargements/windows/$v/Fitra_${v}_x64-setup.exe" ] || { echo "::error::maj-auto.json: the setup of $v is not at its address on fitra.life ($url)"; exit 1; }
+              curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -o "$setup" "$url" || { echo "::error::the published setup $v cannot be downloaded"; exit 1; }
+              [ "$(sha256sum "$setup" | cut -d' ' -f1)" = "$somme" ] && [ "$(stat -c %s "$setup")" = "$taille" ] || { echo "::error::$setup is not the published setup of maj-auto.json (sha256 or size)"; exit 1; }
+              7z l -slt "$setup" > "logs/setup-$v-entries.txt"
+              tr -d '\r' < "logs/setup-$v-entries.txt" | sed -n 's/^Path = //p' | grep -E '(^|[/\\])windows[/\\]sources\.json$' > "table-$v/entries.txt" || true
+              n=$(wc -l < "table-$v/entries.txt" | tr -d ' ')
+              [ "$n" -eq 1 ] || { echo "::error::the setup $v must hold exactly one windows/sources.json, found $n"; exit 1; }
+              entree=$(cat "table-$v/entries.txt")
+              mkdir "table-$v/extrait"
+              7z e -y -spd -o"table-$v/extrait" "$setup" "$entree" > /dev/null
+              [ "$(ls -A "table-$v/extrait")" = "sources.json" ] || { echo "::error::7-Zip did not extract exactly sources.json from the setup $v"; exit 1; }
+              mv "table-$v/extrait/sources.json" "table-$v/sources-$v.json"
+              node .github/ci/table-publiee.js --setup "table-$v" "$v" windows/sources.json "essai/sources-$v.json" 2>&1 | tee -a logs/tables.txt
+            fi
           done
       - name: A throwaway test certificate (root trusted on this runner only, a signer, another signer) and the sign command of Tauri
         shell: powershell

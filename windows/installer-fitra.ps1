@@ -300,13 +300,26 @@ function Normaliser-Signature {
   return $sortie
 }
 
+$MinisignRacine = '/usr/local/lib/fitra/minisign'
+$PoserMinisign = 'set -e; t=$(/usr/bin/mktemp -d); /usr/bin/tar -xzf $1 -C $t --strip-components=$2 --no-same-owner; /usr/bin/install -D -o root -g root -m 0755 $t/$3 $4; /usr/bin/rm -rf $t'
+$SommeRacine = 'IFS=; set -f; cd ~' + $Utilisateur + ' && test ! -L $1 && test -f $1 && exec /usr/bin/sha256sum -- $1'
+
+function Somme-Racine {
+  param([string]$Chemin)
+  $s = Wsl @('-d', $NomDistro, '-u', 'root', '--cd', '/', '--exec', '/usr/bin/env', '-i', '/usr/bin/sh', '-c', $SommeRacine, 'sh', $Chemin)
+  if ($s.Code -ne 0) { return '' }
+  return $s.Sortie.Trim().Split(' ')[0].ToLower()
+}
+
 function Minisign-Linux {
   $p = Paquet $script:Table 'minisign-linux'
-  $rel = '.fitra/' + $p.dest + '/' + $p.verifie
-  $s = Dans-Distro ('sha256sum ~/' + $rel)
-  if ($s.Code -ne 0) { return $null }
-  if ($s.Sortie.Trim().Split(' ')[0].ToLower() -ne ([string]$p.sha256_verifie).ToLower()) { Sortir $Code.Signature "Le minisign de la distribution n'a pas la somme de sources.json : je refuse de verifier les signatures avec lui." }
-  return $rel
+  if (-not (Somme-Racine $MinisignRacine)) {
+    $tar = Chemin-Linux (Telecharger-Paquet $p)
+    $r = Wsl @('-d', $NomDistro, '-u', 'root', '--cd', '/', '--exec', '/usr/bin/env', '-i', '/usr/bin/sh', '-c', $PoserMinisign, 'sh', $tar, [string]$p.strip, $p.verifie, $MinisignRacine)
+    if ($r.Code -ne 0) { Journal "Le minisign Linux ne se pose pas (code $($r.Code)) : $($r.Sortie)" 'ATTENTION'; return $null }
+  }
+  if ((Somme-Racine $MinisignRacine) -ne ([string]$p.sha256_verifie).ToLower()) { Sortir $Code.Signature "Le minisign de la distribution n'a pas la somme de sources.json : je refuse de verifier les signatures avec lui." }
+  return $MinisignRacine
 }
 
 function Verifier-Signature {
@@ -318,7 +331,7 @@ function Verifier-Signature {
   else { Journal 'Le minisign Linux manque dans la distribution : je verifie la signature avec minisign.exe (repli).' 'ATTENTION' }
   foreach ($cle in (Cles-Publiques $Cles)) {
     $r = $null
-    if ($linux) { $r = Wsl @('-d', $NomDistro, '-u', $Utilisateur, '--cd', '~', '--exec', $linux, '-V', '-P', $cle, '-m', $fLinux, '-x', $sLinux) }
+    if ($linux) { $r = Wsl @('-d', $NomDistro, '-u', 'root', '--cd', '/', '--exec', '/usr/bin/env', '-i', $linux, '-V', '-P', $cle, '-m', $fLinux, '-x', $sLinux) }
     if ($r -and ($r.Code -eq 126 -or $r.Code -eq 127)) { Journal ('Le minisign Linux ne peut pas s executer (code ' + $r.Code + ') : repli sur minisign.exe.') 'ATTENTION'; $r = $null }
     if ($null -eq $r) { $r = Executer (Chemin-Minisign) @('-V', '-P', $cle, '-m', $Fichier, '-x', $sig) }
     if ($r.Code -eq 0) {
@@ -362,12 +375,9 @@ function Installer-Paquet-Wsl {
     Verifier-Signature $fichier $sig $T.cle_publique
   }
   $nom = Nom-Fichier $P.url
-  $source = Chemin-Linux $fichier
   Wsl @('-d', $NomDistro, '-u', $Utilisateur, '--cd', '~', '--exec', 'mkdir', '-p', '.fitra/telechargements') -Delai $DelaiWsl | Out-Null
-  $c = Wsl @('-d', $NomDistro, '-u', $Utilisateur, '--cd', '~', '--exec', 'cp', '-f', $source, ('.fitra/telechargements/' + $nom))
-  if ($c.Code -ne 0) { throw "Copie de $nom dans la distribution : code $($c.Code) : $($c.Sortie)" }
-  $s = Wsl @('-d', $NomDistro, '-u', $Utilisateur, '--cd', '~', '--exec', 'sha256sum', ('.fitra/telechargements/' + $nom))
-  if ($s.Code -ne 0 -or ($s.Sortie.Trim().Split(' ')[0].ToLower() -ne ([string]$P.sha256).ToLower())) {
+  Vers-Fitra $fichier ('.fitra/telechargements/' + $nom) | Out-Null
+  if ((Somme-Racine ('.fitra/telechargements/' + $nom)) -ne ([string]$P.sha256).ToLower()) {
     Sortir $Code.Somme "[$($P.id)] la somme refaite dans la distribution ne correspond pas : archive refusee, rien n'est extrait."
   }
   $strip = Propriete $P 'strip'
@@ -535,6 +545,108 @@ function Ecrire-Fichier-Distro {
   $src = Chemin-Linux $tmp
   $r = Wsl @('-d', $NomDistro, '-u', 'root', '--exec', 'install', '-D', '-m', $Mode, $src, $Cible)
   if ($r.Code -ne 0) { throw "Installation de $Cible : code $($r.Code) : $($r.Sortie)" }
+}
+
+function Texte-Wsl-Conf {
+  $t = @'
+[boot]
+systemd=true
+
+[user]
+default={utilisateur}
+
+[automount]
+enabled=true
+root=/mnt/ferme/
+options="uid=0,gid=0,umask=077"
+
+[interop]
+enabled=false
+appendWindowsPath=false
+'@
+  return ($t.Replace("`r`n", "`n").Replace('{utilisateur}', $Utilisateur) + "`n")
+}
+
+function Texte-Fermer-Partage {
+  $t = @'
+#!/bin/sh
+P=/mnt/ferme
+MODE=prefixe
+SRC=$P/wsl
+if ! /usr/bin/mountpoint -q $P/wsl; then
+  if /usr/bin/mountpoint -q /mnt/wsl; then MODE=surmontage; SRC=/mnt/wsl; else MODE=aucun; SRC=; fi
+fi
+RES=absent
+if [ -n "$SRC" ] && [ -L "$SRC/resolv.conf" ]; then RES=refuse-lien
+elif [ -n "$SRC" ] && [ -f "$SRC/resolv.conf" ]; then
+  if /usr/bin/timeout 5 /usr/bin/dd if="$SRC/resolv.conf" of=/etc/.fitra-resolv.tmp iflag=nofollow bs=65536 count=1 status=none; then
+    /usr/bin/chown root:root /etc/.fitra-resolv.tmp && /usr/bin/chmod 0644 /etc/.fitra-resolv.tmp && /usr/bin/mv -f -T /etc/.fitra-resolv.tmp /etc/resolv.conf && RES=copie
+  else RES=refuse; /usr/bin/rm -f /etc/.fitra-resolv.tmp; fi
+fi
+if [ "$RES" != copie ]; then /usr/bin/rm -f /etc/resolv.conf; : > /etc/resolv.conf; /usr/bin/chmod 0644 /etc/resolv.conf; fi
+for w in /mnt/wsl /mnt/wslg; do
+  if /usr/bin/mountpoint -q $w; then
+    /usr/bin/mount --make-private $w && /usr/bin/mount -t tmpfs -o mode=0700,uid=0,gid=0,size=64k fitra-ferme $w && MODE=surmontage
+  elif [ -d $w ]; then
+    /usr/bin/chmod 0700 $w
+  fi
+done
+echo "mode=$MODE resolv=$RES" > /run/fitra-partage.etat
+/usr/bin/chmod 0644 /run/fitra-partage.etat
+'@
+  return ($t.Replace("`r`n", "`n") + "`n")
+}
+
+function Texte-Unite-Partage {
+  $t = @'
+[Unit]
+Description=Fitra : le partage de WSL ferme aux utilisateurs, et un resolv.conf a root (a chaque demarrage)
+DefaultDependencies=no
+After=local-fs.target
+Before=sysinit.target systemd-user-sessions.service nss-lookup.target network.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/lib/fitra/fermer-partage.sh
+
+[Install]
+WantedBy=sysinit.target
+'@
+  return ($t.Replace("`r`n", "`n") + "`n")
+}
+
+function Wsl-Conf-Conforme {
+  $attendu = Join-Path $D.Installateur 'wsl.conf.attendu'
+  Ecrire-Texte-LF $attendu (Texte-Wsl-Conf)
+  $somme = (Get-FileHash -Algorithm SHA256 -LiteralPath $attendu).Hash.ToLower()
+  $s = Wsl @('-d', $NomDistro, '-u', 'root', '--exec', 'sh', '-c', 'sha256sum /etc/wsl.conf') -Delai $DelaiWsl
+  if ($s.Code -ne 0 -or $s.Sortie.Trim().Split(' ')[0].ToLower() -ne $somme) { return $false }
+  $attenduU = Join-Path $D.Installateur 'fitra-partage.service.attendu'
+  Ecrire-Texte-LF $attenduU (Texte-Unite-Partage)
+  $sommeU = (Get-FileHash -Algorithm SHA256 -LiteralPath $attenduU).Hash.ToLower()
+  $u = Wsl @('-d', $NomDistro, '-u', 'root', '--exec', 'sh', '-c', 'sha256sum /etc/systemd/system/fitra-partage.service') -Delai $DelaiWsl
+  if ($u.Code -ne 0 -or $u.Sortie.Trim().Split(' ')[0].ToLower() -ne $sommeU) { return $false }
+  $attenduS = Join-Path $D.Installateur 'fermer-partage.sh.attendu'
+  Ecrire-Texte-LF $attenduS (Texte-Fermer-Partage)
+  $sommeS = (Get-FileHash -Algorithm SHA256 -LiteralPath $attenduS).Hash.ToLower()
+  $f = Wsl @('-d', $NomDistro, '-u', 'root', '--exec', 'sh', '-c', 'sha256sum /usr/local/lib/fitra/fermer-partage.sh') -Delai $DelaiWsl
+  if ($f.Code -ne 0 -or $f.Sortie.Trim().Split(' ')[0].ToLower() -ne $sommeS) { return $false }
+  $fermes = 'p=/mnt/ferme; test -L /etc/systemd/system/sysinit.target.wants/fitra-partage.service || exit 1; i=0; while [ ! -e /run/fitra-partage.etat ] && [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done; grep -Eq ''^mode=(prefixe|surmontage) resolv=copie$'' /run/fitra-partage.etat || exit 1; test $(stat -c %u:%a $p) = 0:700 || exit 1; if runuser -u ' + $Utilisateur + ' -- test -x $p; then exit 1; fi; for w in /mnt/wsl /mnt/wslg; do if [ -e $w ]; then if runuser -u ' + $Utilisateur + ' -- test -r $w; then exit 1; fi; if runuser -u ' + $Utilisateur + ' -- test -x $w; then exit 1; fi; fi; done; n=0; for d in $(awk ''$3 ~ /^(9p|drvfs|virtiofs)$/ && $2 ~ /^\/mnt\/ferme\/[a-z]$/ {print $2}'' /proc/self/mounts); do n=$((n+1)); test $(stat -c %u:%a $d) = 0:700 || exit 1; done; test $n -gt 0 || exit 1; test ! -L /etc/resolv.conf || exit 1; test $(stat -c %u /etc/resolv.conf) = 0 || exit 1; runuser -u ' + $Utilisateur + ' -- grep -q nameserver /etc/resolv.conf'
+  $m = Wsl @('-d', $NomDistro, '-u', 'root', '--exec', 'nsenter', '--mount=/proc/1/ns/mnt', '--', 'sh', '-c', $fermes) -Delai $DelaiWsl
+  return ($m.Code -eq 0)
+}
+
+function Assurer-Wsl-Conf {
+  Ecrire-Fichier-Distro 'wsl.conf' (Texte-Wsl-Conf) '/etc/wsl.conf' '0644'
+  Ecrire-Fichier-Distro 'fermer-partage.sh' (Texte-Fermer-Partage) '/usr/local/lib/fitra/fermer-partage.sh' '0755'
+  Ecrire-Fichier-Distro 'fitra-partage.service' (Texte-Unite-Partage) '/etc/systemd/system/fitra-partage.service' '0644'
+  $d = Wsl @('-d', $NomDistro, '-u', 'root', '--exec', 'sh', '-c', 'install -d -o root -g root -m 0700 /mnt/ferme && chmod 0700 /mnt/ferme && mkdir -p /etc/systemd/system/sysinit.target.wants && ln -sfn /etc/systemd/system/fitra-partage.service /etc/systemd/system/sysinit.target.wants/fitra-partage.service') -Delai $DelaiWsl
+  if ($d.Code -ne 0) { throw "Le dossier /mnt/ferme ou le service fitra-partage ne se posent pas (code $($d.Code)) : $($d.Sortie)" }
+  Journal "wsl.conf ecrit (disques de Windows fermes a fitra, interop coupee) : je redemarre la distribution $NomDistro, elle seule."
+  $services = (@($Table.wsl.services) | Where-Object { $_ -match '^[A-Za-z0-9@._-]+$' }) -join ' '
+  if ($services) { Dans-Distro ('systemctl --user stop ' + $services) -Delai $DelaiWsl | Out-Null }
+  Wsl @('--terminate', $NomDistro) -Delai $DelaiWsl | Out-Null
 }
 
 function Chemin-Ollama { return (Join-Path $D.Programmes 'ollama\ollama.exe') }
@@ -830,13 +942,13 @@ Etape-Fitra 'distribution' 'wsl' 'La distribution Linux de Fitra (importee, sans
   New-Item -ItemType Directory -Force -Path $D.Distro | Out-Null
   $r = Wsl @('--import', $NomDistro, $D.Distro, $rootfs, '--version', '2') -Afficher
   if ($r.Code -ne 0) { Traiter-Erreur-Wsl $r "import de la distribution $NomDistro" }
-  $conf = "printf '[boot]\nsystemd=true\n\n[user]\ndefault=$Utilisateur\n\n[interop]\nappendWindowsPath=false\n' > /etc/wsl.conf"
-  $u = Wsl @('-d', $NomDistro, '-u', 'root', '--exec', 'sh', '-c', ("id $Utilisateur >/dev/null 2>&1 || useradd -m -s /bin/bash $Utilisateur; " + $conf + "; echo fitra > $Marqueur"))
+  $u = Wsl @('-d', $NomDistro, '-u', 'root', '--exec', 'sh', '-c', ("id $Utilisateur >/dev/null 2>&1 || useradd -m -s /bin/bash $Utilisateur; echo fitra > $Marqueur"))
   if ($u.Code -ne 0) { Traiter-Erreur-Wsl $u 'configuration de la distribution' }
-  Wsl @('--terminate', $NomDistro) -Delai $DelaiWsl | Out-Null
   $derniere = Derniere-Sauvegarde
   if ($derniere) { Restaurer-Donnees $derniere }
 }
+
+Etape-Fitra 'wsl-conf' 'wsl' 'Les disques de Windows fermes a la distribution, et son interop coupee (wsl.conf)' -Deja { Wsl-Conf-Conforme } -Faire { Assurer-Wsl-Conf }
 
 Etape-Fitra 'demarrage-wsl' 'wsl' 'Demarrer la distribution et mesurer systemd' -Deja {
   $r = Wsl @('-d', $NomDistro, '--exec', '/bin/true') -Delai $DelaiWsl

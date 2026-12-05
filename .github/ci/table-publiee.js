@@ -36,20 +36,28 @@ function aRemplir(o) {
   return Object.values(o).some(aRemplir);
 }
 
-function verifierTable({ sommes, signature, table, version, cles }) {
+function entree(version, cles) {
   if (!/^[0-9]+\.[0-9]+\.[0-9]+$/.test(String(version))) throw new Error(`version ${version} is not X.Y.Z`);
   if (!Array.isArray(cles) || cles.length !== 2 || cles.some((k) => typeof k !== 'string')) throw new Error('two keys expected in cle_publique of the repository table');
+}
+function signeePar(sommes, signature, cles) {
   const n = cles.findIndex((k) => verifierSignature(sommes, signature, k));
   if (n < 0) throw new Error('SHA256SUMS: the minisign signature is not valid for the keys of this repository');
-  const nom = `sources-${version}.json`;
-  const lignes = sommes.toString('utf8').split('\n').filter((l) => l !== '');
-  const miennes = lignes.filter((l) => l.split('  ')[1] === nom);
-  if (miennes.length === 0) throw new Error(`no published table for version ${version}: ${nom} is not listed in SHA256SUMS`);
+  return n;
+}
+function listees(sommes, nom) {
+  return sommes.toString('utf8').split('\n').filter((l) => l !== '').filter((l) => l.split('  ')[1] === nom);
+}
+function sommeListee(sommes, nom, absente) {
+  const miennes = listees(sommes, nom);
+  if (miennes.length === 0) throw new Error(absente);
   if (miennes.length !== 1) throw new Error(`${nom} must be listed exactly once in SHA256SUMS`);
   const m = miennes[0].match(/^([0-9a-f]{64}) {2}(\S+)$/);
   if (!m) throw new Error(`SHA256SUMS: unreadable line for ${nom}`);
-  const somme = crypto.createHash('sha256').update(table).digest('hex');
-  if (somme !== m[1]) throw new Error(`${nom}: sha256 ${somme} differs from SHA256SUMS (${m[1]})`);
+  return m[1];
+}
+const sha256 = (b) => crypto.createHash('sha256').update(b).digest('hex');
+function jugerContenu(table, nom, version, cles) {
   let o;
   try { o = JSON.parse(table.toString('utf8')); } catch (e) { throw new Error(`${nom} is not JSON`); }
   if (o.version_code !== version) throw new Error(`${nom}: version_code ${o.version_code} is not ${version}`);
@@ -58,6 +66,7 @@ function verifierTable({ sommes, signature, table, version, cles }) {
   texteDe(o, (s) => { if (/\bVERSION\b|A_REMPLIR/.test(s)) throw new Error(`${nom}: a placeholder is left (${s.slice(0, 80)})`); });
   if (JSON.stringify(o.cle_publique) !== JSON.stringify(cles)) throw new Error(`${nom}: cle_publique differs from the keys of this repository`);
   const dossier = `${BASE}${version}/`;
+  const paquets = {};
   for (const id of ['code', 'deps']) {
     const p = (o.paquets || []).filter((x) => x && x.id === id);
     if (p.length !== 1) throw new Error(`${nom}: one package "${id}" expected, found ${p.length}`);
@@ -65,13 +74,44 @@ function verifierTable({ sommes, signature, table, version, cles }) {
       const u = p[0][cle];
       if (typeof u !== 'string' || !u.startsWith(dossier)) throw new Error(`${nom}: ${id}.${cle} is not under ${dossier}`);
     }
+    paquets[id] = { fichier: p[0].url.slice(dossier.length), sha256: p[0].sha256 };
   }
+  return paquets;
+}
+
+function verifierTable({ sommes, signature, table, version, cles }) {
+  entree(version, cles);
+  const n = signeePar(sommes, signature, cles);
+  const nom = `sources-${version}.json`;
+  const attendue = sommeListee(sommes, nom, `no published table for version ${version}: ${nom} is not listed in SHA256SUMS`);
+  const somme = sha256(table);
+  if (somme !== attendue) throw new Error(`${nom}: sha256 ${somme} differs from SHA256SUMS (${attendue})`);
+  jugerContenu(table, nom, version, cles);
   return { cle: n + 1, sha256: somme };
 }
 
+function verifierTableDuSetup({ sommes, signature, setup, table, version, cles }) {
+  entree(version, cles);
+  const n = signeePar(sommes, signature, cles);
+  const nom = `sources-${version}.json`;
+  if (listees(sommes, nom).length !== 0) throw new Error(`${nom} is published: its published table is checked, never the one in its setup`);
+  const nomSetup = `Fitra_${version}_x64-setup.exe`;
+  const attendu = sommeListee(sommes, nomSetup, `${nomSetup} is not listed in SHA256SUMS`);
+  const paquets = jugerContenu(table, nom, version, cles);
+  for (const id of ['code', 'deps']) {
+    const p = paquets[id];
+    if (p.sha256 !== sommeListee(sommes, p.fichier, `${nom}: ${id} (${p.fichier}) is not listed in SHA256SUMS`)) throw new Error(`${nom}: the sha256 of ${id} is not the one listed in SHA256SUMS`);
+  }
+  const s = sha256(setup);
+  if (s !== attendu) throw new Error(`${nomSetup}: sha256 ${s} differs from SHA256SUMS (${attendu})`);
+  return { cle: n + 1, sha256: sha256(table), setup: s };
+}
+
 function principal(args) {
-  if (args.length !== 4) throw new Error('usage: node table-publiee.js <dir> <version> <keys.json> <output>');
-  const [dir, version, fichierCles, sortie] = args;
+  const duSetup = args[0] === '--setup';
+  const a = duSetup ? args.slice(1) : args;
+  if (a.length !== 4) throw new Error('usage: node table-publiee.js [--setup] <dir> <version> <keys.json> <output>');
+  const [dir, version, fichierCles, sortie] = a;
   const cles = JSON.parse(fs.readFileSync(fichierCles, 'utf8')).cle_publique;
   const lire = (n) => {
     const f = path.join(dir, n);
@@ -81,6 +121,13 @@ function principal(args) {
   const sommes = lire('SHA256SUMS');
   const signature = lire('SHA256SUMS.minisig').toString('utf8');
   const table = lire(`sources-${version}.json`);
+  if (duSetup) {
+    const setup = lire(`Fitra_${version}_x64-setup.exe`);
+    const r = verifierTableDuSetup({ sommes, signature, setup, table, version, cles });
+    fs.writeFileSync(sortie, table);
+    console.log(`table sources-${version}.json from the published setup Fitra_${version}_x64-setup.exe: sha256 ${r.sha256}; the setup (sha256 ${r.setup}), the code and the deps of the table are listed in SHA256SUMS signed by key ${r.cle} of this repository`);
+    return;
+  }
   const r = verifierTable({ sommes, signature, table, version, cles });
   fs.writeFileSync(sortie, table);
   console.log(`published table sources-${version}.json: sha256 ${r.sha256}, listed in SHA256SUMS signed by key ${r.cle} of this repository`);
@@ -95,4 +142,4 @@ if (require.main === module) {
   }
 }
 
-module.exports = { BASE, verifierSignature, verifierTable };
+module.exports = { BASE, verifierSignature, verifierTable, verifierTableDuSetup };

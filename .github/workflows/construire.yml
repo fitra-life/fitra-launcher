@@ -146,7 +146,9 @@ jobs:
           base="https://fitra.life/telechargements/windows/$VERSION"
           mkdir -p table
           for f in SHA256SUMS SHA256SUMS.minisig "sources-$VERSION.json"; do
-            if ! curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -o "table/$f" "$base/$f"; then
+            # the site names the checksums SHA256SUMS-<V> (and their signature SHA256SUMS-<V>.minisig) since 0.1.1; 0.1.0 has the bare name
+            servi="${f/#SHA256SUMS/SHA256SUMS-$VERSION}"
+            if ! curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -o "table/$f" "$base/$servi" && ! curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -o "table/$f" "$base/$f"; then
               echo "::error::no published table for version $VERSION: $base/$f cannot be downloaded (publish the version on fitra.life first)"
               exit 1
             fi
@@ -368,6 +370,9 @@ jobs:
               $fichierPy = Join-Path $env:RUNNER_TEMP 'first-answer.py'
               [IO.File]::WriteAllText($fichierPy, (($py -split "`r?`n") -join "`n") + "`n", (New-Object System.Text.UTF8Encoding($false)))
               $pyLinux = ((& wsl.exe -d Fitra -u root --exec wslpath -a $fichierPy) -join '').Trim()
+              # since 0.1.6, /mnt is open to root only (wsl.conf): root opens the Windows file, fitra copies it into its home (the installer's bridge)
+              [void](& wsl.exe -d Fitra -u root --cd / --exec sh -c 'IFS=; set -f; cd ~fitra && exec runuser -u fitra -- dd of=.fitra-ci-$2 status=none < $1' sh $pyLinux 'first-answer.py')
+              $pyLinux = '~/.fitra-ci-first-answer.py'   # bash -lc runs as fitra: ~ is its home
               $portCockpit = [string](Get-Content (Join-Path $dossierFitra 'installation.json') -Raw | ConvertFrom-Json).ports.cockpit
               $sortiePy = (& wsl.exe -d Fitra -u fitra --cd ~ --exec bash -lc ('cd ~/Desktop/anamnese && COCKPIT_PORT=' + $portCockpit + ' JARVIS_DIR=$HOME/AIOS/jarvis ~/.fitra/bin/fitra-service .venv/bin/python ' + $pyLinux)) -join "`n"
               $sortiePy | Out-File -Encoding utf8 proofs-complete\first-answer.json

@@ -250,7 +250,7 @@ fn maintenant_s() -> u64 {
     pose::info_de(&pose::OutilsSysteme, app, "CFBundleIdentifier")
 }
 /// L'equipe et l'identifiant attendus : ceux de Fitra ; en essai seulement, `FITRA_MAJ_EQUIPE` / `FITRA_MAJ_IDENTIFIANT` (pour prouver le
-/// chemin « accepte » sur une vraie appli notarisee d'un autre editeur, sans le certificat d'Ahmed).
+/// chemin « accepte » sur une vraie appli notarisee d'un autre editeur, sans le certificat du projet).
 #[cfg(unix)] fn attendus() -> (String, String) {
     (essai::var("FITRA_MAJ_EQUIPE").unwrap_or_else(|| pose::EQUIPE.into()), essai::var("FITRA_MAJ_IDENTIFIANT").unwrap_or_else(|| pose::IDENTIFIANT.into()))
 }
@@ -987,7 +987,7 @@ fn cli_garde(args: &[String]) -> i32 {
 }
 
 /// Essai seulement : chercher + verifier + sortir l'appli du DMG + la verifier (`FITRA_MAJ_URL`, `FITRA_MAJ_CLE`, `FITRA_MAJ_APP`, et
-/// pour le cas « accepte » sans le certificat d'Ahmed, `FITRA_MAJ_EQUIPE` / `FITRA_MAJ_IDENTIFIANT`). Ne pose rien.
+/// pour le cas « accepte » sans le certificat du projet, `FITRA_MAJ_EQUIPE` / `FITRA_MAJ_IDENTIFIANT`). Ne pose rien.
 #[cfg(unix)] fn cli_preparer_maj() -> i32 {
     let appli = Appli::nouveau(support_par_defaut());
     let (resultat, cle) = preparer_maj(&appli, false);

@@ -1,0 +1,114 @@
+# The tests of the Fitra launcher that can run on Windows, on the free Windows runners of GitHub:
+# - texte: every text test of this repository (node), the four of the build workflow required;
+# - logique: the pure logic of src-tauri/src/windows (no dependency), each file compiled alone by rustc --test and run;
+# - cargo: the Rust tests of the library compiled for x86_64-pc-windows-msvc (cargo test --lib), then the launcher itself (cargo build).
+# What it never has: a secret, an environment, a signing key, a write permission. It reads this repository, builds it and runs its
+# tests; it publishes nothing and keeps nothing. A pull request runs it too: its token only reads, and no secret exists here.
+name: Windows tests
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  texte:
+    name: Text tests of this repository (node), on Windows
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: The line endings of the repository (the Windows runner would convert them to CRLF; the tests read files byte for byte)
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+      - name: Every text test of windows/tests (the four of the build workflow must be there)
+        run: |
+          for t in windows/tests/tauri.test.js windows/tests/exe-nsis.test.js windows/tests/branchement.test.js windows/tests/verrou.test.js; do
+            [ -f "$t" ] || { echo "::error::$t is missing from this copy"; exit 1; }
+          done
+          node --test windows/tests/*.test.js
+
+  logique:
+    name: Pure logic of src-tauri/src/windows (rustc --test, no crate, no dependency)
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: The line endings of the repository
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Rust 1.96.0 for x86_64-pc-windows-msvc (the native target of the runner; pinned so a new Rust cannot change the result)
+        run: |
+          rustup toolchain install 1.96.0 --profile minimal --target x86_64-pc-windows-msvc
+          rustup default 1.96.0
+          rustc -vV
+      - name: Each pure logic file compiled alone by rustc --test, then its tests run
+        run: |
+          w=src-tauri/src/windows
+          mkdir -p logique-tests
+          # maj_logique.rs brings logique.rs with it (its own #[path]); each is also tested alone
+          for f in exe logique maj_logique; do
+            [ -f "$w/$f.rs" ] || { echo "::error::$w/$f.rs is missing from this copy"; exit 1; }
+            rustc --edition 2021 --test "$w/$f.rs" -o "logique-tests/$f.exe"
+            "./logique-tests/$f.exe"
+          done
+
+  cargo:
+    name: Rust tests of the library and the launcher, built for x86_64-pc-windows-msvc (Cargo.lock respected)
+    runs-on: windows-2025
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - name: The line endings of the repository
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+      - name: Rust 1.96.0 for x86_64-pc-windows-msvc (the native target of the runner; pinned so a new Rust cannot change the result)
+        run: |
+          rustup toolchain install 1.96.0 --profile minimal --target x86_64-pc-windows-msvc
+          rustup default 1.96.0
+          { rustc -vV; cargo -V; }
+      - name: The icons, made from their SVG sources by tauri icon (tauri-build requires icon.ico for Windows, the app embeds tray.png)
+        run: |
+          npx --yes @tauri-apps/cli@2.12.6 icon src-tauri/icons/icon.svg --output icones
+          test -f icones/icon.ico || { echo "::error::tauri icon did not make icon.ico"; exit 1; }
+          cp icones/icon.ico src-tauri/icons/icon.ico
+          if [ -f icones/icon.png ]; then cp icones/icon.png src-tauri/icons/icon.png; fi
+          npx --yes @tauri-apps/cli@2.12.6 icon src-tauri/icons/tray.svg --output icones-tray --png 44
+          set -- icones-tray/*.png
+          [ "$#" -eq 1 ] && [ -f "$1" ] || { echo "::error::tauri icon --png 44 made $# images instead of one"; exit 1; }
+          cp "$1" src-tauri/icons/tray.png
+      - name: cargo test --lib (a test is skipped, by its exact name, only when the file it reads is not in this copy)
+        run: |
+          saute=()
+          [ -e sources.production.json ] || saute+=(--skip sources::tests::la_table_de_production_est_remplie_pour_cette_version_et_valide_telle_quelle)
+          [ -e empaquetage ] || saute+=(--skip sources::tests::aucune_adresse_des_releases_github_de_fitra_dans_le_code_la_table_les_pages_ni_les_scripts)
+          echo "skipped (file not in this copy): ${#saute[@]} option(s): ${saute[*]}"
+          cargo test --locked --lib --target x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml -- --exact "${saute[@]}"
+      - name: The launcher itself (cargo build, the binary the setup carries, without the bundler)
+        run: |
+          cargo build --locked --target x86_64-pc-windows-msvc --manifest-path src-tauri/Cargo.toml
+          test -f src-tauri/target/x86_64-pc-windows-msvc/debug/fitra-logiciel.exe || { echo "::error::the launcher was not built"; exit 1; }
