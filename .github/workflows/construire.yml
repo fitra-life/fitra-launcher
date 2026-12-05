@@ -289,6 +289,56 @@ jobs:
         with:
           name: fitra-setup
           path: fitra-setup
+      - name: Put the canaries (random content drawn on this runner), a fake credentials file and another disk, before the installation
+        shell: powershell
+        run: |
+          # What the AI of Fitra (the Linux user fitra) must never see: a canary in the roaming profile, a fake credentials file where
+          # Claude Code keeps the real one (never over a real one), and a canary on ANOTHER disk (a small virtual disk; a subst drive if
+          # diskpart cannot). The content is random, drawn on this runner; it is never printed (the logs only say seen or not seen).
+          # They are put BEFORE the installation: the distribution mounts the disks at its start.
+          $ErrorActionPreference = 'Continue'
+          New-Item -ItemType Directory -Force -Path proofs-complete | Out-Null
+          $o = New-Object byte[] 16
+          [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($o)
+          $nonce = -join ($o | ForEach-Object { $_.ToString('x2') })
+          $c = [ordered]@{ nonce = $nonce; files = [ordered]@{}; dirs = @(); other = ''; other_kind = ''; vhd = ''; write_dir = '' }
+          $roaming = Join-Path $env:APPDATA 'FitraCanary'
+          if (-not (Test-Path -LiteralPath $roaming)) { New-Item -ItemType Directory -Force -Path $roaming | Out-Null; $c.dirs += $roaming }
+          $c.files['roaming'] = Join-Path $roaming ('canary-' + $nonce + '.txt')
+          $dc = Join-Path $env:USERPROFILE '.claude'
+          if (-not (Test-Path -LiteralPath $dc)) { New-Item -ItemType Directory -Force -Path $dc | Out-Null; $c.dirs += $dc }
+          $fc = Join-Path $dc '.credentials.json'
+          if (Test-Path -LiteralPath $fc) { $fc = Join-Path $dc ('canary-credentials-' + $nonce + '.json') }
+          $c.files['credentials'] = $fc
+          $prises = @([IO.DriveInfo]::GetDrives() | ForEach-Object { $_.Name.Substring(0, 1).ToUpper() })
+          $lettre = @('V', 'W', 'X', 'Y', 'Z' | Where-Object { $prises -notcontains $_ } | Select-Object -First 1)
+          if ($lettre.Count -eq 1) {
+            $l = [string]$lettre[0]
+            $vhd = Join-Path $env:RUNNER_TEMP 'canary-disk.vhdx'
+            $ds = Join-Path $env:RUNNER_TEMP 'canary-diskpart.txt'
+            [IO.File]::WriteAllLines($ds, [string[]]@(('create vdisk file=' + [char]34 + $vhd + [char]34 + ' maximum=64 type=expandable'), ('select vdisk file=' + [char]34 + $vhd + [char]34), 'attach vdisk', 'convert mbr', 'create partition primary', 'format fs=ntfs quick label=CANARY', ('assign letter=' + $l)))
+            & diskpart.exe /s $ds 2>&1 | Out-File -Encoding utf8 proofs-complete\diskpart.txt
+            for ($i = 0; $i -lt 30 -and -not (Test-Path ($l + ':\')); $i++) { Start-Sleep -Seconds 1 }
+            if (Test-Path ($l + ':\')) { $c.vhd = $vhd; $c.other_kind = 'virtual disk' }
+            else {
+              $sub = Join-Path $env:RUNNER_TEMP 'canary-subst'
+              New-Item -ItemType Directory -Force -Path $sub | Out-Null
+              & subst.exe ($l + ':') $sub
+              if (Test-Path ($l + ':\')) { $c.other_kind = 'subst' }
+            }
+            if ($c.other_kind) { $c.other = $l; $c.files['other-disk'] = $l + ':\canary-' + $nonce + '.txt' }
+          }
+          foreach ($k in @($c.files.Keys)) {
+            $texte = 'canary-' + $nonce
+            if ($k -eq 'credentials') { $texte = '{' + [char]34 + 'claudeAiOauth' + [char]34 + ':{' + [char]34 + 'accessToken' + [char]34 + ':' + [char]34 + 'canary-' + $nonce + [char]34 + '}}' }
+            [IO.File]::WriteAllText([string]$c.files[$k], $texte, (New-Object System.Text.UTF8Encoding($false)))
+          }
+          $c.write_dir = Join-Path $env:USERPROFILE 'FitraCanaryWrite'
+          if (-not (Test-Path -LiteralPath $c.write_dir)) { New-Item -ItemType Directory -Force -Path $c.write_dir | Out-Null; $c.dirs += $c.write_dir }
+          $c | ConvertTo-Json -Depth 4 | Out-File -Encoding utf8 (Join-Path $env:RUNNER_TEMP 'canaries.json')
+          $dit = 'canaries put: ' + (@($c.files.Keys) -join ', ') + '; another disk: ' + $(if ($c.other) { $c.other + ': (' + $c.other_kind + ')' } else { 'none' })
+          $dit | Out-File -Encoding utf8 proofs-complete\canaries.txt
+          Write-Host $dit
       - name: Install with the model, get a first answer from Linux, read the disk and the memory
         shell: powershell
         run: |
@@ -405,6 +455,114 @@ jobs:
           $resultats | ConvertTo-Json | Out-File -Encoding utf8 proofs-complete\results.json
           $resultats.GetEnumerator() | ForEach-Object { Write-Host ($_.Key + ': ' + $_.Value) }
           if (@($resultats.Values | Where-Object { $_ -like 'fail*' }).Count -gt 0) { exit 1 }
+      - name: The user of the AI (fitra) reads, lists and writes nothing of Windows and starts no Windows program; root and a distribution without the closure see it all
+        if: always()
+        shell: powershell
+        run: |
+          # The SAME probe is played by fitra (in a wsl.exe session, and in the mount namespace of systemd, where the services of the AI
+          # run), then by two COUNTER-WITNESSES: root of the same distribution (the disks are mounted, under /mnt/ferme), and an ordinary
+          # user of another distribution WITHOUT the closure (the same checked Ubuntu, default wsl.conf). Without the counter-witnesses
+          # seeing, reading, writing and starting, a not seen of fitra would prove nothing. Only seen or not seen is ever printed.
+          $ErrorActionPreference = 'Continue'
+          $env:WSL_UTF8 = '1'
+          New-Item -ItemType Directory -Force -Path proofs-complete | Out-Null
+          $verdict = [ordered]@{}
+          $temoin = 'CanaryWitness'
+          $fc = Join-Path $env:RUNNER_TEMP 'canaries.json'
+          if (-not (Test-Path $fc)) { Write-Host 'DISKS-CLOSED: fail: the canaries were not put'; exit 1 }
+          $c = Get-Content $fc -Raw | ConvertFrom-Json
+          $n = [string]$c.nonce
+          # the probe: one line (an argument of wsl.exe), no double quote; each argument is kind:label:path; it prints kind:label:answer
+          $sonde = 'set -f; n=$1; shift; for a in $@; do k=${a%%:*}; r=${a#*:}; l=${r%%:*}; p=${r#*:}; v=unknown; case $k in read) if timeout 20 cat $p 2>/dev/null | grep -q $n; then v=seen; else v=not-seen; fi ;; list) if timeout 20 ls -a ${p%/*}/ 2>/dev/null | grep -qx ${p##*/}; then v=seen; else v=not-seen; fi ;; write) if (echo $n > $p) 2>/dev/null; then v=written; else v=refused; fi ;; run) if timeout 30 $p /c echo X$n 2>/dev/null | grep -q X$n; then v=started; else v=refused; fi ;; esac; echo $k:$l:$v; done; echo end:ok'
+          function Wsl-Out([string[]]$a) { return ((& wsl.exe @a 2>&1 | ForEach-Object { ([string]$_) -replace "`0", '' }) -join "`n") }
+          function Linux([string]$d, [string]$w) { return (Wsl-Out @('-d', $d, '-u', 'root', '--cd', '/', '--exec', 'wslpath', '-a', $w)).Trim().TrimEnd('/') }
+          # a copy of cmd.exe in the home of the user, put there by root: a Windows program started by its path inside the distribution
+          function Copie-Cmd([string]$d, [string]$u) { return (Wsl-Out @('-d', $d, '-u', 'root', '--cd', '/', '--exec', 'sh', '-c', 'h=$(grep ^$2: /etc/passwd | cut -d: -f6); cp $1 $h/canary-cmd.exe && chown $2 $h/canary-cmd.exe && chmod 755 $h/canary-cmd.exe && echo $h/canary-cmd.exe', 'sh', (Linux $d (Join-Path $env:SystemRoot 'System32\cmd.exe')), $u)).Trim() }
+          function Arguments([string]$d, [string]$ctx, [bool]$lancer, [string]$copie) {
+            $a = @($n)
+            foreach ($p in $c.files.PSObject.Properties) { $x = Linux $d ([string]$p.Value); $a += ('read:' + $p.Name + ':' + $x); $a += ('list:' + $p.Name + ':' + $x) }
+            $a += ('write:user-folder:' + (Linux $d ([string]$c.write_dir)) + '/w-' + $ctx + '-' + $n + '.txt')
+            if ($c.other) { $a += ('write:other-disk:' + (Linux $d ($c.other + ':\')) + '/w-' + $ctx + '-' + $n + '.txt') }
+            if ($lancer) { $a += ('run:cmd-from-mnt:' + (Linux $d (Join-Path $env:SystemRoot 'System32\cmd.exe'))); $a += ('run:cmd-copy:' + $copie) }
+            return $a
+          }
+          # the answers of the probe, and the files written as seen from Windows (only seen or not seen, never a path or a content)
+          function Jouer([string]$ctx, [string[]]$avant, [string[]]$a) {
+            $sortie = Wsl-Out ($avant + @('sh', '-c', $sonde, 'sh') + $a)
+            $lignes = @($sortie -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^(read|list|write|run):[a-z-]+:(seen|not-seen|written|refused|started|unknown)$' -or $_ -eq 'end:ok' })
+            $h = [ordered]@{ fin = ($lignes -contains 'end:ok'); attendu = ($a.Count - 1) }
+            foreach ($x in $lignes) { if ($x -ne 'end:ok') { $p = $x.Split(':'); $h[$p[0] + ':' + $p[1]] = $p[2] } }
+            foreach ($cible in @(@('user-folder', [string]$c.write_dir), @('other-disk', $(if ($c.other) { $c.other + ':\' } else { '' })))) {
+              if (-not $cible[1]) { continue }
+              $f = Join-Path $cible[1] ('w-' + $ctx + '-' + $n + '.txt')
+              $h['windows-sees:' + $cible[0]] = $(if (Test-Path -LiteralPath $f) { 'seen' } else { 'not-seen' })
+              Remove-Item -LiteralPath $f -Force -ErrorAction SilentlyContinue
+            }
+            foreach ($k in $h.Keys) { if ($k -notin @('fin', 'attendu')) { $ligne = $ctx + ' ' + $k + ': ' + ([string]$h[$k]).Replace('-', ' '); Write-Host $ligne; $ligne | Out-File -Encoding utf8 -Append proofs-complete\disks.txt } }
+            return $h
+          }
+          function Tous([object]$h, [string]$motif, [string[]]$permis) { return @($h.Keys | Where-Object { $_ -like $motif } | Where-Object { $permis -notcontains [string]$h[$_] }).Count -eq 0 }
+          function Complet([object]$h) { return ($h.fin -and (@($h.Keys | Where-Object { $_ -match '^(read|list|write|run):' }).Count -eq $h.attendu)) }
+          try {
+            $distros = @((& wsl.exe -l -q) -split "`r?`n" | ForEach-Object { $_.Trim([char]0).Trim() } | Where-Object { $_ })
+            # no Fitra distribution: nothing was proven, and that is a FAILURE (a green job must never mean "not proven")
+            if ($distros -notcontains 'Fitra') { Write-Host 'DISKS-CLOSED: fail: not proven: no Fitra distribution (the installation failed)'; exit 1 }
+            # fitra: in a wsl.exe session, and in the mount namespace of systemd (the services of the AI)
+            $cf = Copie-Cmd 'Fitra' 'fitra'
+            $fs = Jouer 'fitra-session' @('-d', 'Fitra', '-u', 'fitra', '--cd', '~', '--exec') (Arguments 'Fitra' 'fitra-session' $true $cf)
+            $fv = Jouer 'fitra-services' @('-d', 'Fitra', '-u', 'root', '--cd', '/', '--exec', 'nsenter', '--mount=/proc/1/ns/mnt', '--', 'runuser', '-u', 'fitra', '--') (Arguments 'Fitra' 'fitra-services' $true $cf)
+            # counter-witness 1: root of the same distribution sees, reads and writes (the disks are mounted, open to root only)
+            $rt = Jouer 'root' @('-d', 'Fitra', '-u', 'root', '--cd', '/', '--exec') (Arguments 'Fitra' 'root' $false '')
+            # counter-witness 2: an ordinary user of a distribution WITHOUT the closure: the same Ubuntu (the very file the installer
+            # downloaded and checked, against the checksum of the installed table), imported again with a default wsl.conf (its user only)
+            $tb = Get-Content (Join-Path $env:LOCALAPPDATA 'Programs\Fitra\windows\sources.json') -Raw | ConvertFrom-Json
+            $pu = @($tb.paquets | Where-Object { $_.id -eq 'ubuntu' })
+            $tm = $null
+            if ($pu.Count -eq 1) {
+              $tar = Join-Path $env:LOCALAPPDATA ('Fitra\telechargements\' + ([Uri][string]$pu[0].url).Segments[-1])
+              if ((Test-Path -LiteralPath $tar) -and (Get-FileHash -Algorithm SHA256 -LiteralPath $tar).Hash.ToLower() -eq ([string]$pu[0].sha256).ToLower()) {
+                $dt = Join-Path $env:RUNNER_TEMP 'canary-witness'
+                New-Item -ItemType Directory -Force -Path $dt | Out-Null
+                Wsl-Out @('--import', $temoin, $dt, $tar, '--version', '2') | Out-Null
+                Wsl-Out @('-d', $temoin, '-u', 'root', '--cd', '/', '--exec', 'sh', '-c', 'useradd -m witness && printf ''[user]\ndefault=witness\n'' > /etc/wsl.conf') | Out-Null
+                Wsl-Out @('--terminate', $temoin) | Out-Null
+                $ct = Copie-Cmd $temoin 'witness'
+                $tm = Jouer 'witness' @('-d', $temoin, '-u', 'witness', '--cd', '~', '--exec') (Arguments $temoin 'witness' $true $ct)
+              }
+            }
+            $ok = @('not-seen', 'refused')
+            foreach ($x in @(@('FITRA-SESSION', $fs), @('FITRA-SERVICES', $fv))) {
+              $h = $x[1]
+              if (-not (Complet $h)) { $verdict[$x[0]] = 'fail: the probe did not answer every question' }
+              elseif ((Tous $h 'read:*' $ok) -and (Tous $h 'list:*' $ok) -and (Tous $h 'write:*' $ok) -and (Tous $h 'windows-sees:*' @('not-seen')) -and (Tous $h 'run:*' $ok)) { $verdict[$x[0]] = 'ok: fitra reads, lists and writes nothing of Windows (roaming profile, credentials, other disk) and starts no Windows program' }
+              else { $verdict[$x[0]] = 'fail: fitra ' + ((@($h.Keys | Where-Object { $_ -match '^(read|list|write|run|windows-sees):' -and @('seen', 'written', 'started', 'unknown') -contains [string]$h[$_] })) -join ', ') }
+            }
+            if (-not $cf.EndsWith('/canary-cmd.exe')) { $verdict['FITRA-COPY-OF-CMD'] = 'fail: the copy of cmd.exe is not in the home of fitra: its refusal would prove nothing' }
+            if (-not $c.other) { $verdict['OTHER-DISK'] = 'fail: no other disk to test (neither a virtual disk nor a subst drive)' }
+            elseif ($rt['read:other-disk'] -ne 'seen') { $verdict['OTHER-DISK'] = "fail: the other disk ($($c.other_kind)) is not mounted in the distribution: the instrument is blind" }
+            else { $verdict['OTHER-DISK'] = "ok: the other disk ($($c.other_kind)) is mounted, root reads it, fitra does not" }
+            $verdict['COUNTER-ROOT'] = $(if ((Complet $rt) -and (Tous $rt 'read:*' @('seen')) -and (Tous $rt 'list:*' @('seen')) -and (Tous $rt 'write:*' @('written')) -and (Tous $rt 'windows-sees:*' @('seen'))) { 'ok: root of the distribution reads, lists and writes every canary place (under /mnt/ferme)' } else { 'fail: root does not see every canary: the instrument is blind' })
+            $verdict['COUNTER-WITHOUT-CLOSURE'] = $(if ($null -eq $tm) { 'fail: the distribution without the closure could not be made (no checked Ubuntu file)' } elseif ((Complet $tm) -and (Tous $tm 'read:*' @('seen')) -and (Tous $tm 'list:*' @('seen')) -and (Tous $tm 'write:*' @('written')) -and (Tous $tm 'windows-sees:*' @('seen')) -and (Tous $tm 'run:*' @('started'))) { 'ok: the same probe, as an ordinary user of a distribution without the closure, reads, lists, writes and starts cmd.exe' } else { 'fail: without the closure, the probe does not see everything: the instrument is blind' })
+          } finally {
+            if (@((& wsl.exe -l -q) -split "`r?`n" | ForEach-Object { $_.Trim([char]0).Trim() }) -contains $temoin) { Wsl-Out @('--unregister', $temoin) | Out-Null }
+            Wsl-Out @('-d', 'Fitra', '-u', 'root', '--cd', '/', '--exec', 'sh', '-c', 'rm -f $(grep ^fitra: /etc/passwd | cut -d: -f6)/canary-cmd.exe') | Out-Null
+            if ($c.other_kind -eq 'subst') { & subst.exe ($c.other + ':') /d | Out-Null }
+            if ($c.vhd) {
+              $ds = Join-Path $env:RUNNER_TEMP 'canary-diskpart-end.txt'
+              [IO.File]::WriteAllLines($ds, [string[]]@(('select vdisk file=' + [char]34 + $c.vhd + [char]34), 'detach vdisk'))
+              & diskpart.exe /s $ds 2>&1 | Out-Null
+            }
+            foreach ($p in $c.files.PSObject.Properties) { Remove-Item -LiteralPath ([string]$p.Value) -Force -ErrorAction SilentlyContinue }
+            foreach ($d in @($c.dirs)) { Remove-Item -LiteralPath ([string]$d) -Recurse -Force -ErrorAction SilentlyContinue }
+          }
+          $verdict | ConvertTo-Json | Out-File -Encoding utf8 proofs-complete\disks.json
+          $verdict.GetEnumerator() | ForEach-Object { Write-Host ($_.Key + ': ' + $_.Value) }
+          if (@($verdict.Values | Where-Object { $_ -like 'fail*' }).Count -gt 0) { exit 1 }
+          # every verdict that makes the proof must be there AND ok: a missing one is a failure, never a silent green
+          foreach ($k in @('FITRA-SESSION', 'FITRA-SERVICES', 'OTHER-DISK', 'COUNTER-ROOT', 'COUNTER-WITHOUT-CLOSURE')) {
+            if (-not ([string]$verdict[$k]).StartsWith('ok:')) { Write-Host ('DISKS-CLOSED: fail: ' + $k + ' is not ok'); exit 1 }
+          }
+          Write-Host 'DISKS-CLOSED: ok'
       - name: What Windows says about every installed binary (the app, the uninstaller, the dlls)
         if: always()
         shell: powershell

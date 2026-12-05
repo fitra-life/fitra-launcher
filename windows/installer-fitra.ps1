@@ -560,6 +560,9 @@ enabled=true
 root=/mnt/ferme/
 options="uid=0,gid=0,umask=077"
 
+[network]
+generateResolvConf=false
+
 [interop]
 enabled=false
 appendWindowsPath=false
@@ -621,20 +624,50 @@ function Wsl-Conf-Conforme {
   Ecrire-Texte-LF $attendu (Texte-Wsl-Conf)
   $somme = (Get-FileHash -Algorithm SHA256 -LiteralPath $attendu).Hash.ToLower()
   $s = Wsl @('-d', $NomDistro, '-u', 'root', '--exec', 'sh', '-c', 'sha256sum /etc/wsl.conf') -Delai $DelaiWsl
-  if ($s.Code -ne 0 -or $s.Sortie.Trim().Split(' ')[0].ToLower() -ne $somme) { return $false }
+  if ($s.Code -ne 0 -or $s.Sortie.Trim().Split(' ')[0].ToLower() -ne $somme) { return (Wsl-Conf-Manque 'wsl.conf absent ou pas le texte attendu') }
   $attenduU = Join-Path $D.Installateur 'fitra-partage.service.attendu'
   Ecrire-Texte-LF $attenduU (Texte-Unite-Partage)
   $sommeU = (Get-FileHash -Algorithm SHA256 -LiteralPath $attenduU).Hash.ToLower()
   $u = Wsl @('-d', $NomDistro, '-u', 'root', '--exec', 'sh', '-c', 'sha256sum /etc/systemd/system/fitra-partage.service') -Delai $DelaiWsl
-  if ($u.Code -ne 0 -or $u.Sortie.Trim().Split(' ')[0].ToLower() -ne $sommeU) { return $false }
+  if ($u.Code -ne 0 -or $u.Sortie.Trim().Split(' ')[0].ToLower() -ne $sommeU) { return (Wsl-Conf-Manque 'fitra-partage.service absent ou pas le texte attendu') }
   $attenduS = Join-Path $D.Installateur 'fermer-partage.sh.attendu'
   Ecrire-Texte-LF $attenduS (Texte-Fermer-Partage)
   $sommeS = (Get-FileHash -Algorithm SHA256 -LiteralPath $attenduS).Hash.ToLower()
   $f = Wsl @('-d', $NomDistro, '-u', 'root', '--exec', 'sh', '-c', 'sha256sum /usr/local/lib/fitra/fermer-partage.sh') -Delai $DelaiWsl
-  if ($f.Code -ne 0 -or $f.Sortie.Trim().Split(' ')[0].ToLower() -ne $sommeS) { return $false }
-  $fermes = 'p=/mnt/ferme; test -L /etc/systemd/system/sysinit.target.wants/fitra-partage.service || exit 1; i=0; while [ ! -e /run/fitra-partage.etat ] && [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done; grep -Eq ''^mode=(prefixe|surmontage) resolv=copie$'' /run/fitra-partage.etat || exit 1; test $(stat -c %u:%a $p) = 0:700 || exit 1; if runuser -u ' + $Utilisateur + ' -- test -x $p; then exit 1; fi; for w in /mnt/wsl /mnt/wslg; do if [ -e $w ]; then if runuser -u ' + $Utilisateur + ' -- test -r $w; then exit 1; fi; if runuser -u ' + $Utilisateur + ' -- test -x $w; then exit 1; fi; fi; done; n=0; for d in $(awk ''$3 ~ /^(9p|drvfs|virtiofs)$/ && $2 ~ /^\/mnt\/ferme\/[a-z]$/ {print $2}'' /proc/self/mounts); do n=$((n+1)); test $(stat -c %u:%a $d) = 0:700 || exit 1; done; test $n -gt 0 || exit 1; test ! -L /etc/resolv.conf || exit 1; test $(stat -c %u /etc/resolv.conf) = 0 || exit 1; runuser -u ' + $Utilisateur + ' -- grep -q nameserver /etc/resolv.conf'
+  if ($f.Code -ne 0 -or $f.Sortie.Trim().Split(' ')[0].ToLower() -ne $sommeS) { return (Wsl-Conf-Manque 'fermer-partage.sh absent ou pas le texte attendu') }
+  $fermes = 'm() { echo manque=$1; exit 1; }; p=/mnt/ferme; test -L /etc/systemd/system/sysinit.target.wants/fitra-partage.service || m lien-sysinit; i=0; while [ ! -e /run/fitra-partage.etat ] && [ $i -lt 30 ]; do sleep 1; i=$((i+1)); done; test -e /run/fitra-partage.etat || m etat-absent; grep -Eq ''^mode=(prefixe|surmontage) resolv=copie$'' /run/fitra-partage.etat || m etat-mauvais; test $(stat -c %u:%a $p) = 0:700 || m ferme-droits; if runuser -u ' + $Utilisateur + ' -- test -x $p; then m ferme-traversable; fi; for w in /mnt/wsl /mnt/wslg; do if [ -e $w ]; then if runuser -u ' + $Utilisateur + ' -- test -r $w; then m partage-lisible$w; fi; if runuser -u ' + $Utilisateur + ' -- test -x $w; then m partage-traversable$w; fi; fi; done; n=0; for d in $(awk ''$3 ~ /^(9p|drvfs|virtiofs)$/ && $2 ~ /^\/mnt\/ferme\/[a-z]$/ {print $2}'' /proc/self/mounts); do n=$((n+1)); test $(stat -c %u:%a $d) = 0:700 || m disque-droits$d; done; test $n -gt 0 || m aucun-disque; test ! -L /etc/resolv.conf || m resolv-lien; test $(stat -c %u /etc/resolv.conf) = 0 || m resolv-pas-a-root; runuser -u ' + $Utilisateur + ' -- grep -q nameserver /etc/resolv.conf || m resolv-sans-serveur'
   $m = Wsl @('-d', $NomDistro, '-u', 'root', '--exec', 'nsenter', '--mount=/proc/1/ns/mnt', '--', 'sh', '-c', $fermes) -Delai $DelaiWsl
-  return ($m.Code -eq 0)
+  if ($m.Code -eq 0) { return $true }
+  return (Wsl-Conf-Manque ('l effet, dans l espace de montage de systemd : ' + (Manque-Lu $m.Sortie)))
+}
+
+function Manque-Lu {
+  param([string]$Sortie)
+  $dites = @(([string]$Sortie -split "`n") | ForEach-Object { $_.Trim() } | Where-Object { $_ -match '^manque=([a-z0-9/-]{1,60})$' })
+  if ($dites.Count -gt 0) { return $dites[-1].Substring(7) }
+  return 'aucune condition dite (nsenter ou le shell ont echoue avant)'
+}
+
+function Wsl-Conf-Manque {
+  param([string]$Raison)
+  Journal "[wsl-conf] pas conforme : $Raison"
+  if ($script:WslConfApresFaire) { Releve-Partage | Out-Null }
+  return $false
+}
+
+function Releve-Partage {
+  $releve = 'echo pid1=$(cat /proc/1/comm 2>&1); echo systeme=$(systemctl is-system-running 2>&1); echo -- systemctl status fitra-partage; systemctl status fitra-partage --no-pager --lines=0 2>&1 | head -n 12; echo -- journalctl -u fitra-partage -b; journalctl -u fitra-partage -b --no-pager -o cat 2>&1 | tail -n 15; echo -- /run/fitra-partage.etat; head -c 200 /run/fitra-partage.etat 2>&1; echo; echo -- /etc/wsl.conf; head -c 1000 /etc/wsl.conf 2>&1; echo -- /proc/1/mounts /mnt; grep -F '' /mnt'' /proc/1/mounts 2>&1 | cut -c1-200 | head -n 24; echo -- droits; stat -c ''%N %U:%G %a'' /etc/resolv.conf /mnt /mnt/ferme /mnt/ferme/wsl /mnt/wsl /mnt/wslg /mnt/ferme/? 2>&1 | head -n 16'
+  try {
+    $r = Executer 'wsl.exe' @('-d', $NomDistro, '-u', 'root', '--exec', 'nsenter', '--mount=/proc/1/ns/mnt', '--', 'sh', '-c', $releve) -Delai 60
+    if ($r.Expire) { Journal '[wsl-conf] releve : pas de reponse en 60 s.'; return }
+    Journal "[wsl-conf] releve (code $($r.Code)) :"
+    foreach ($l in @(([string]$r.Sortie -split "`n") | Where-Object { $_.Trim() } | Select-Object -First 80)) {
+      $t = $l.TrimEnd()
+      if ($t.Length -gt 240) { $t = $t.Substring(0, 240) }
+      Journal-Brut $t
+      Write-Host ('   | ' + $t)
+    }
+  } catch { try { Journal "[wsl-conf] releve impossible : $($_.Exception.Message)" } catch { } }
 }
 
 function Assurer-Wsl-Conf {
@@ -647,6 +680,7 @@ function Assurer-Wsl-Conf {
   $services = (@($Table.wsl.services) | Where-Object { $_ -match '^[A-Za-z0-9@._-]+$' }) -join ' '
   if ($services) { Dans-Distro ('systemctl --user stop ' + $services) -Delai $DelaiWsl | Out-Null }
   Wsl @('--terminate', $NomDistro) -Delai $DelaiWsl | Out-Null
+  $script:WslConfApresFaire = $true
 }
 
 function Chemin-Ollama { return (Join-Path $D.Programmes 'ollama\ollama.exe') }
@@ -947,6 +981,8 @@ Etape-Fitra 'distribution' 'wsl' 'La distribution Linux de Fitra (importee, sans
   $derniere = Derniere-Sauvegarde
   if ($derniere) { Restaurer-Donnees $derniere }
 }
+
+Assurer-Reseau-Wsl -Machine $Machine
 
 Etape-Fitra 'wsl-conf' 'wsl' 'Les disques de Windows fermes a la distribution, et son interop coupee (wsl.conf)' -Deja { Wsl-Conf-Conforme } -Faire { Assurer-Wsl-Conf }
 

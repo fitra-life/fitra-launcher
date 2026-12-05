@@ -153,7 +153,9 @@ jobs:
             if (mn === mt) throw new Error('Cargo.toml: no version line');
             fs.writeFileSync(m, mn);
             const l = 'src-tauri/Cargo.lock', lt = fs.readFileSync(l, 'utf8');
-            const ln = lt.replace('name = \"fitra-logiciel\"\nversion = \"' + process.env.VA + '\"', 'name = \"fitra-logiciel\"\nversion = \"' + process.env.VB + '\"');
+            // the runner checks out with CRLF (core.autocrlf=true): the line of the crate is found with or without CR, and keeps its own ending
+            const re = new RegExp('(name = \"fitra-logiciel\"\\r?\\n)version = \"' + process.env.VA.split('.').join('\\\\.') + '\"');
+            const ln = lt.replace(re, '\$1version = \"' + process.env.VB + '\"');
             if (ln === lt) throw new Error('Cargo.lock: the line of fitra-logiciel ' + process.env.VA + ' is missing');
             fs.writeFileSync(l, ln);
           "
