@@ -213,11 +213,22 @@ jobs:
           function Ecrire-Py([string]$nom, [string]$texte) {
             $f = Join-Path $env:RUNNER_TEMP $nom
             [IO.File]::WriteAllText($f, (($texte -split "`r?`n") -join "`n") + "`n", (New-Object System.Text.UTF8Encoding($false)))
-            return ((& wsl.exe -d Fitra -u root --exec wslpath -a $f) -join '').Trim()
+            return $f
           }
-          function Python-Fitra([string]$fichierLinux, [string]$argument) {
+          # since 0.1.6 the disks are closed (wsl.conf): /mnt is open to root only, so fitra never reads a Windows file. Root opens it, and
+          # fitra copies it into its own home (the bridge of the installer); fitra then reads that copy from ~/
+          function Pont-Fitra([string]$f) {
+            $nom = Split-Path $f -Leaf
+            $w = ((& wsl.exe -d Fitra -u root --exec wslpath -a $f) -join '').Trim()
+            [void](& wsl.exe -d Fitra -u root --cd / --exec sh -c 'IFS=; set -f; cd ~fitra && exec runuser -u fitra -- dd of=.fitra-ci-$2 status=none < $1' sh $w $nom)
+            if ($LASTEXITCODE -ne 0) { throw "the bridge of root could not give $nom to fitra (code $LASTEXITCODE)" }
+            return ('~/.fitra-ci-' + $nom)
+          }
+          # the bridge at EVERY call: the code upgrade replays the installer between two calls
+          function Python-Fitra([string]$fichier, [string]$argument) {
+            $l = Pont-Fitra $fichier
             $port = [string](Get-Content (Join-Path $dossierFitra 'installation.json') -Raw | ConvertFrom-Json).ports.cockpit
-            $s = Dans-Fitra ('cd ~/Desktop/anamnese && L=; if [ -x ~/.fitra/bin/fitra-service ]; then L=~/.fitra/bin/fitra-service; fi; COCKPIT_PORT=' + $port + ' JARVIS_DIR=$HOME/AIOS/jarvis $L .venv/bin/python ' + $fichierLinux + ' ' + $argument)
+            $s = Dans-Fitra ('cd ~/Desktop/anamnese && L=; if [ -x ~/.fitra/bin/fitra-service ]; then L=~/.fitra/bin/fitra-service; fi; COCKPIT_PORT=' + $port + ' JARVIS_DIR=$HOME/AIOS/jarvis $L .venv/bin/python ' + $l + ' ' + $argument)
             $o = $null
             try { $o = ($s -split "`n" | Where-Object { $_.Trim().StartsWith('{') } | Select-Object -Last 1) | ConvertFrom-Json } catch { }
             return @{ sortie = $s; objet = $o }
