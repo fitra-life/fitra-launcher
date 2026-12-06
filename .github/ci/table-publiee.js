@@ -66,7 +66,6 @@ function jugerContenu(table, nom, version, cles) {
   texteDe(o, (s) => { if (/\bVERSION\b|A_REMPLIR/.test(s)) throw new Error(`${nom}: a placeholder is left (${s.slice(0, 80)})`); });
   if (JSON.stringify(o.cle_publique) !== JSON.stringify(cles)) throw new Error(`${nom}: cle_publique differs from the keys of this repository`);
   const dossier = `${BASE}${version}/`;
-  const paquets = {};
   for (const id of ['code', 'deps']) {
     const p = (o.paquets || []).filter((x) => x && x.id === id);
     if (p.length !== 1) throw new Error(`${nom}: one package "${id}" expected, found ${p.length}`);
@@ -74,9 +73,7 @@ function jugerContenu(table, nom, version, cles) {
       const u = p[0][cle];
       if (typeof u !== 'string' || !u.startsWith(dossier)) throw new Error(`${nom}: ${id}.${cle} is not under ${dossier}`);
     }
-    paquets[id] = { fichier: p[0].url.slice(dossier.length), sha256: p[0].sha256 };
   }
-  return paquets;
 }
 
 function verifierTable({ sommes, signature, table, version, cles }) {
@@ -90,28 +87,38 @@ function verifierTable({ sommes, signature, table, version, cles }) {
   return { cle: n + 1, sha256: somme };
 }
 
-function verifierTableDuSetup({ sommes, signature, setup, table, version, cles }) {
-  entree(version, cles);
-  const n = signeePar(sommes, signature, cles);
-  const nom = `sources-${version}.json`;
-  if (listees(sommes, nom).length !== 0) throw new Error(`${nom} is published: its published table is checked, never the one in its setup`);
-  const nomSetup = `Fitra_${version}_x64-setup.exe`;
-  const attendu = sommeListee(sommes, nomSetup, `${nomSetup} is not listed in SHA256SUMS`);
-  const paquets = jugerContenu(table, nom, version, cles);
-  for (const id of ['code', 'deps']) {
-    const p = paquets[id];
-    if (p.sha256 !== sommeListee(sommes, p.fichier, `${nom}: ${id} (${p.fichier}) is not listed in SHA256SUMS`)) throw new Error(`${nom}: the sha256 of ${id} is not the one listed in SHA256SUMS`);
-  }
-  const s = sha256(setup);
-  if (s !== attendu) throw new Error(`${nomSetup}: sha256 ${s} differs from SHA256SUMS (${attendu})`);
-  return { cle: n + 1, sha256: sha256(table), setup: s };
+const XYZ = /^[0-9]+\.[0-9]+\.[0-9]+$/;
+const nombres = (v) => v.split('.').map(Number);
+function plusRecente(a, b) {
+  const x = nombres(a);
+  const y = nombres(b);
+  for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i];
+  return false;
+}
+
+function tableB(texteA, vb) {
+  if (!XYZ.test(String(vb))) throw new Error(`version ${vb} is not X.Y.Z`);
+  let a;
+  try { a = JSON.parse(texteA); } catch (e) { throw new Error('the table of A is not JSON'); }
+  if (typeof a.version_code !== 'string' || !XYZ.test(a.version_code)) throw new Error('the table of A has no version_code X.Y.Z');
+  if (!plusRecente(vb, a.version_code)) throw new Error(`${vb} is not newer than the version_code ${a.version_code} of the table of A`);
+  const ligne = `"version_code": "${a.version_code}"`;
+  if (texteA.split(ligne).length !== 2) throw new Error(`${ligne} must be in the table of A exactly once`);
+  const texteB = texteA.replace(ligne, () => `"version_code": "${vb}"`);
+  return { texteB, avant: a.version_code };
+}
+
+function principalTableB(args) {
+  if (args.length !== 3) throw new Error('usage: node table-publiee.js --table-b <table of A> <version of B> <output>');
+  const [entree, vb, sortie] = args;
+  const r = tableB(fs.readFileSync(entree, 'utf8'), vb);
+  fs.writeFileSync(sortie, r.texteB);
+  console.log(`table of B: the table of A with version_code ${r.avant} -> ${vb}, nothing else changed`);
 }
 
 function principal(args) {
-  const duSetup = args[0] === '--setup';
-  const a = duSetup ? args.slice(1) : args;
-  if (a.length !== 4) throw new Error('usage: node table-publiee.js [--setup] <dir> <version> <keys.json> <output>');
-  const [dir, version, fichierCles, sortie] = a;
+  if (args.length !== 4) throw new Error('usage: node table-publiee.js <dir> <version> <keys.json> <output>');
+  const [dir, version, fichierCles, sortie] = args;
   const cles = JSON.parse(fs.readFileSync(fichierCles, 'utf8')).cle_publique;
   const lire = (n) => {
     const f = path.join(dir, n);
@@ -121,13 +128,6 @@ function principal(args) {
   const sommes = lire('SHA256SUMS');
   const signature = lire('SHA256SUMS.minisig').toString('utf8');
   const table = lire(`sources-${version}.json`);
-  if (duSetup) {
-    const setup = lire(`Fitra_${version}_x64-setup.exe`);
-    const r = verifierTableDuSetup({ sommes, signature, setup, table, version, cles });
-    fs.writeFileSync(sortie, table);
-    console.log(`table sources-${version}.json from the published setup Fitra_${version}_x64-setup.exe: sha256 ${r.sha256}; the setup (sha256 ${r.setup}), the code and the deps of the table are listed in SHA256SUMS signed by key ${r.cle} of this repository`);
-    return;
-  }
   const r = verifierTable({ sommes, signature, table, version, cles });
   fs.writeFileSync(sortie, table);
   console.log(`published table sources-${version}.json: sha256 ${r.sha256}, listed in SHA256SUMS signed by key ${r.cle} of this repository`);
@@ -135,11 +135,13 @@ function principal(args) {
 
 if (require.main === module) {
   try {
-    principal(process.argv.slice(2));
+    const a = process.argv.slice(2);
+    if (a[0] === '--table-b') principalTableB(a.slice(1));
+    else principal(a);
   } catch (e) {
     console.error(`table-publiee: ${e.message}`);
     process.exit(1);
   }
 }
 
-module.exports = { BASE, verifierSignature, verifierTable, verifierTableDuSetup };
+module.exports = { BASE, verifierSignature, verifierTable, tableB };

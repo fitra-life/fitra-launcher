@@ -40,8 +40,8 @@ function writeCase(out, name, c, k) {
     fs.writeFileSync(path.join(dir, c.announced, file), c.served);
   }
   const text = Buffer.from(JSON.stringify(manifest, null, 2) + '\n');
-  fs.writeFileSync(path.join(dir, 'latest.json'), text);
   let sig = sign(text, c.manifestKey || k, 'latest.json');
+  fs.writeFileSync(path.join(dir, 'latest.json'), c.alterManifest ? Buffer.from(text.toString().replace('"notes": "test"', '"notes": "tesu"')) : text);
   if (c.breakSignature) {
     const lines = sig.split('\n');
     const b = Buffer.from(lines[1], 'base64');
@@ -68,6 +68,7 @@ function prepare(out, installed, setupsFile) {
   modified[modified.length - 1] ^= 0xff;
   const cases = [
     ['good', { version: s.version, served: good }, 'prete', true],
+    ['altered_manifest', { version: s.version, served: good, alterManifest: true }, 'refusee', false],
     ['broken_signature', { version: s.version, served: good, breakSignature: true }, 'refusee', false],
     ['other_key', { version: s.version, served: good, manifestKey: other, artifactKey: other }, 'refusee', false],
     ['modified_setup', { version: s.version, served: modified, described: good }, 'refusee', true],

@@ -1,14 +1,16 @@
 # The automatic update of the Fitra launcher on Windows, proven end to end on a Windows runner, with no secret and no environment.
-# Everything it uses is in this repository or published on fitra.life: the published setups (their sha256 and size in
-# .github/ci/maj-auto.json), the published tables (checked against their minisign signature by .github/ci/table-publiee.js; for a version
-# that published none, the table inside its published setup, checked the same way), and two test builds of this launcher
-# (the "essai" feature: its test hooks read FITRA_MAJ_* only in such a build, never in a release).
+# Everything it uses is in this repository or published on fitra.life: the published table of .github/ci/maj-auto.json (checked
+# against its minisign signature by .github/ci/table-publiee.js, its code and deps packages downloaded by the installer), and two test
+# builds of this launcher (the "essai" feature: its test hooks read FITRA_MAJ_* only in such a build, never in a release). No published
+# setup is used: the start is the test build V, built in this run and installed with its model and a memory.
 # Throwaway material only: a test code signing certificate made on the runner (and its root, trusted on this runner only), and two
 # minisign keys drawn in memory by .github/ci/maj-essai.js (never written; only the public test key is).
-# What is proven: a published Fitra installed with its model and a memory; the real published setup judged with revocation against the
-# real installed launcher; the refusals (broken signature, another key, a modified setup, another signer, no timestamp, unsigned, a bad
-# digest, a wrong size, and no download at all when the version is not newer); the update itself (the guard, setup /S, the new version
-# started); the code upgrade with the memory kept and an answer after; and the way back when the new version does not start.
+# What is proven: the test build V installed with its model and a memory; the refusals (a byte of the manifest changed after its
+# signature, a broken signature, another key, a modified setup, another signer, no timestamp, unsigned, a bad digest, a wrong size, and
+# no download at all when the version is not newer), after each of which the app is still V; the update itself (the guard, setup /S,
+# the new version started); the code upgrade (V+1 carries the same published table with version_code V+1: the installer replays) with
+# the memory kept and an answer after; and the way back when the new version does not start.
+# Not proven here: the judgement of a real signed setup of fitra.life (none is served any more), and a change of the code itself.
 # It publishes nothing. It has no pull request trigger at all: code proposed from a fork never runs here.
 name: Prove the automatic update on Windows
 
@@ -22,7 +24,7 @@ permissions:
 
 jobs:
   mise-a-jour:
-    name: Automatic update - published start, test builds V and V+1, refusals, the update, the code upgrade, the way back
+    name: Automatic update - test build V installed, V+1, refusals, the update, the code upgrade, the way back
     runs-on: windows-2025
     timeout-minutes: 240
     defaults:
@@ -63,44 +65,19 @@ jobs:
           if [ -f logs/icons/icon.png ]; then cp logs/icons/icon.png src-tauri/icons/icon.png; fi
           npx --yes @tauri-apps/cli@2.12.6 icon src-tauri/icons/tray.svg --output logs/tray --png 44 2>&1 | tee -a logs/icons.log
           cp logs/tray/*.png src-tauri/icons/tray.png
-      - name: The tables of the start and of the code upgrade - the published table, or the one in the published setup of a version that published none
-        # A version that publishes sources-<V>.json lists it in its signed SHA256SUMS: that table is used. A version that does not (0.1.4)
-        # has its table only as the resource windows\sources.json of its setup: the setup of .github/ci/maj-auto.json (sha256 and size)
-        # is opened by 7-Zip (in the Windows runner image), its one windows\sources.json is taken, and table-publiee.js --setup accepts it
-        # only if SHA256SUMS is signed by a key of this repository, lists that setup with its sha256, and lists the code and the deps of
-        # the table with the sha256 the table gives them.
+      - name: The tables of the two test builds - the published table for V (checked against its signature), the same with version_code V+1 for V+1
+        env:
+          VB: ${{ steps.version.outputs.b }}
         run: |
-          start=$(node -p "require('./.github/ci/maj-auto.json').start.version")
-          pub=$(node -p "require('./.github/ci/maj-auto.json').published.version")
-          for v in "$start" "$pub"; do
-            mkdir -p "table-$v"
-            for f in SHA256SUMS SHA256SUMS.minisig; do
-              # the site names the checksums SHA256SUMS-<V> (and their signature SHA256SUMS-<V>.minisig) since 0.1.1; 0.1.0 has the bare name
-              servi="${f/#SHA256SUMS/SHA256SUMS-$v}"
-              curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -o "table-$v/$f" "https://fitra.life/telechargements/windows/$v/$servi" || curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -o "table-$v/$f" "https://fitra.life/telechargements/windows/$v/$f" || { echo "::error::the published checksums of $v cannot be downloaded"; exit 1; }
-            done
-            if grep -q "  sources-$v\.json\$" "table-$v/SHA256SUMS"; then
-              curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -o "table-$v/sources-$v.json" "https://fitra.life/telechargements/windows/$v/sources-$v.json" || { echo "::error::the published table $v cannot be downloaded"; exit 1; }
-              node .github/ci/table-publiee.js "table-$v" "$v" windows/sources.json "essai/sources-$v.json" 2>&1 | tee -a logs/tables.txt
-            else
-              setup="table-$v/Fitra_${v}_x64-setup.exe"
-              attendu=$(V="$v" node -p "const c = require('./.github/ci/maj-auto.json'); const d = [c.start, c.published].find((x) => x.version === process.env.V); if (!d) throw new Error('no setup of ' + process.env.V + ' in maj-auto.json'); [d.setup_url, d.setup_sha256, d.setup_size].join(' ')")
-              read -r url somme taille <<< "$attendu"
-              [ "$url" = "https://fitra.life/telechargements/windows/$v/Fitra_${v}_x64-setup.exe" ] || { echo "::error::maj-auto.json: the setup of $v is not at its address on fitra.life ($url)"; exit 1; }
-              curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -o "$setup" "$url" || { echo "::error::the published setup $v cannot be downloaded"; exit 1; }
-              [ "$(sha256sum "$setup" | cut -d' ' -f1)" = "$somme" ] && [ "$(stat -c %s "$setup")" = "$taille" ] || { echo "::error::$setup is not the published setup of maj-auto.json (sha256 or size)"; exit 1; }
-              7z l -slt "$setup" > "logs/setup-$v-entries.txt"
-              tr -d '\r' < "logs/setup-$v-entries.txt" | sed -n 's/^Path = //p' | grep -E '(^|[/\\])windows[/\\]sources\.json$' > "table-$v/entries.txt" || true
-              n=$(wc -l < "table-$v/entries.txt" | tr -d ' ')
-              [ "$n" -eq 1 ] || { echo "::error::the setup $v must hold exactly one windows/sources.json, found $n"; exit 1; }
-              entree=$(cat "table-$v/entries.txt")
-              mkdir "table-$v/extrait"
-              7z e -y -spd -o"table-$v/extrait" "$setup" "$entree" > /dev/null
-              [ "$(ls -A "table-$v/extrait")" = "sources.json" ] || { echo "::error::7-Zip did not extract exactly sources.json from the setup $v"; exit 1; }
-              mv "table-$v/extrait/sources.json" "table-$v/sources-$v.json"
-              node .github/ci/table-publiee.js --setup "table-$v" "$v" windows/sources.json "essai/sources-$v.json" 2>&1 | tee -a logs/tables.txt
-            fi
+          tv=$(node -p "require('./.github/ci/maj-auto.json').table.version")
+          mkdir -p table
+          for f in SHA256SUMS SHA256SUMS.minisig "sources-$tv.json"; do
+            # the site names the checksums SHA256SUMS-<V> (and their signature SHA256SUMS-<V>.minisig) since 0.1.1
+            servi="${f/#SHA256SUMS/SHA256SUMS-$tv}"
+            curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -o "table/$f" "https://fitra.life/telechargements/windows/$tv/$servi" || { echo "::error::the published table $tv cannot be downloaded ($servi)"; exit 1; }
           done
+          node .github/ci/table-publiee.js table "$tv" windows/sources.json "essai/sources-A.json" 2>&1 | tee -a logs/tables.txt
+          node .github/ci/table-publiee.js --table-b essai/sources-A.json "$VB" essai/sources-B.json 2>&1 | tee -a logs/tables.txt
       - name: A throwaway test certificate (root trusted on this runner only, a signer, another signer) and the sign command of Tauri
         shell: powershell
         run: |
@@ -124,14 +101,12 @@ jobs:
           Add-Content -Path $env:GITHUB_ENV -Value "OTHER_SHA1=$($autre.Thumbprint)"
           Add-Content -Path $env:GITHUB_ENV -Value "FITRA_MAJ_SUJET=Fitra update test signer $n"
           Add-Content -Path $env:GITHUB_ENV -Value "FITRA_MAJ_EMETTEUR=Fitra update test root $n"
-      - name: Test build V (the essai feature, the start table) and test build V+1 (the essai feature, the table of the code upgrade), both signed
+      - name: Test build V (the essai feature, the published table) and test build V+1 (the essai feature, the table of the code upgrade), both signed
         env:
           VA: ${{ steps.version.outputs.a }}
           VB: ${{ steps.version.outputs.b }}
         run: |
           export FITRA_MAJ_CLE="$(node -e "process.stdout.write(require('./windows/sources.json').cle_publique.join(','))")"
-          start=$(node -p "require('./.github/ci/maj-auto.json').start.version")
-          pub=$(node -p "require('./.github/ci/maj-auto.json').published.version")
           conf="$(pwd -W)/src-tauri/signature-essai.conf.json"
           construire() {
             npx --yes @tauri-apps/cli@2.12.6 build --bundles nsis --target x86_64-pc-windows-msvc --features essai --config "$conf" -- --locked 2>&1 | tee "logs/build-$1.log"
@@ -141,7 +116,7 @@ jobs:
             cp src-tauri/target/x86_64-pc-windows-msvc/release/fitra-logiciel.exe "essai/$1-app.exe"
             rm -f "$2"
           }
-          cp "essai/sources-$start.json" windows/sources.json
+          cp essai/sources-A.json windows/sources.json
           construire A
           # V+1: the version of tauri.conf.json, Cargo.toml and the line of this crate in Cargo.lock (in this run only)
           node -e "
@@ -159,7 +134,7 @@ jobs:
             if (ln === lt) throw new Error('Cargo.lock: the line of fitra-logiciel ' + process.env.VA + ' is missing');
             fs.writeFileSync(l, ln);
           "
-          cp "essai/sources-$pub.json" windows/sources.json
+          cp essai/sources-B.json windows/sources.json
           construire B
           git checkout -- windows/sources.json src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock
           rm -f src-tauri/signature-essai.conf.json
@@ -199,7 +174,7 @@ jobs:
             logs
           if-no-files-found: ignore
           retention-days: 7
-      - name: The update, start to end (published start with a memory, judgements, refusals, the update, the code upgrade, the way back)
+      - name: The update, start to end (test build V installed with a memory, refusals, the update, the code upgrade, the way back)
         shell: powershell
         env:
           VA: ${{ steps.version.outputs.a }}
@@ -210,16 +185,12 @@ jobs:
           $env:WSL_UTF8 = '1'
           $resultats = [ordered]@{}
           $cfg = Get-Content .github\ci\maj-auto.json -Raw | ConvertFrom-Json
+          $tv = [string]$cfg.table.version
           $dossierFitra = Join-Path $env:LOCALAPPDATA 'Fitra'
           $appli = Join-Path $env:LOCALAPPDATA 'Programs\Fitra\fitra-logiciel.exe'
           $maj = Join-Path $env:LOCALAPPDATA 'life.fitra.logiciel\maj'
           $cleDesinstall = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Fitra'
           function Somme($f) { return (Get-FileHash -Algorithm SHA256 -LiteralPath $f).Hash.ToLower() }
-          function Telecharger($d, [string]$f) {
-            & curl.exe -fsSL --proto '=https' --proto-redir '=https' --retry 3 -o $f $d.setup_url
-            if ($LASTEXITCODE -ne 0) { throw "download of $($d.setup_url): code $LASTEXITCODE" }
-            if ((Somme $f) -ne [string]$d.setup_sha256 -or (Get-Item $f).Length -ne [int64]$d.setup_size) { throw "$($d.setup_url): not the published setup (sha256 or size)" }
-          }
           function Version-Affichee { try { return [string](Get-ItemProperty $cleDesinstall).DisplayVersion } catch { return '' } }
           function Code-Installe { try { return [string](Get-Content (Join-Path $dossierFitra 'installation.json') -Raw | ConvertFrom-Json).code_version } catch { return '' } }
           function Arreter-Appli { Get-Process -Name 'fitra-logiciel' -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $appli } | ForEach-Object { Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue } }
@@ -291,36 +262,19 @@ jobs:
           }
           function Sans-Essai { foreach ($k in @('FITRA_MAJ_URL', 'FITRA_MAJ_CLE', 'FITRA_MAJ_SANS_REVOCATION')) { Remove-Item -Path "Env:$k" -ErrorAction SilentlyContinue } }
           try {
-            # 1. the published start (its setup, then the app without a window, with the model), a memory and an answer
-            $setupD = Join-Path $env:RUNNER_TEMP 'start-setup.exe'
-            Telecharger $cfg.start $setupD
-            $p = Start-Process -FilePath $setupD -ArgumentList '/S' -Wait -PassThru
-            if ($p.ExitCode -ne 0 -or -not (Test-Path $appli)) { throw "the published start setup returns $($p.ExitCode)" }
+            # 1. the start: the test build V (its setup /S, then the app without a window, with the model and the published table), a memory
+            $p = Start-Process -FilePath (Resolve-Path essai\A-setup.exe).Path -ArgumentList '/S' -Wait -PassThru
+            if ($p.ExitCode -ne 0 -or (Version-Affichee) -ne $env:VA -or -not (Test-Path $appli)) { throw "the test build $env:VA does not install (code $($p.ExitCode), version '$(Version-Affichee)')" }
             $p = Start-Process -FilePath $appli -ArgumentList @('--installer', '--', '-Coeur', 'local', '-Reseau', 'nat') -Wait -PassThru
-            if ($p.ExitCode -ne 0 -or (Code-Installe) -ne [string]$cfg.start.version) { throw "the published start does not install (code $($p.ExitCode), code_version '$(Code-Installe)'): nothing can be proven" }
-            $resultats['MAJ-AUTO-START'] = "ok: the published $($cfg.start.version) installed with its model"
+            if ($p.ExitCode -ne 0 -or (Code-Installe) -ne $tv) { throw "the test build $env:VA does not install its code (code $($p.ExitCode), code_version '$(Code-Installe)'): nothing can be proven" }
+            $resultats['MAJ-AUTO-START'] = "ok: the test build $env:VA installed with its model (code $tv)"
             $fr = Ecrire-Py 'answer.py' $pyReponse
             $fs = Ecrire-Py 'memory.py' $pySouvenir
             $r = Python-Fitra $fs ('poser ' + $marque)
             if (-not ($r.objet -and $r.objet.ok -and [int]$r.objet.n -eq 1)) { throw "the memory is not stored: $($r.sortie)" }
             $resultats['MAJ-AUTO-MEMORY-STORED'] = "ok: 1 memory $marque"
 
-            # 2. the judgement of production (revocation read) on the REAL published setup against the REAL installed launcher, and its witness
-            $setupP = Join-Path $env:RUNNER_TEMP 'published-setup.exe'
-            Telecharger $cfg.published $setupP
-            $j = Dire 'essai\A-app.exe' @('--juger-signature', $setupP, $appli)
-            $j.sortie | Out-File -Encoding utf8 proofs\judgement-published.txt
-            if ($j.code -eq 0 -and $j.objet -and [string]$j.objet.verdict -eq 'Accepte') { $resultats['MAJ-AUTO-JUDGE-PUBLISHED'] = "ok: the published $($cfg.published.version) setup is accepted (issuer $($j.objet.emetteur), timestamp $($j.objet.horodatage), same subject: $($j.objet.meme_sujet))" }
-            elseif ($j.objet -and [string]$j.objet.verdict -like 'Reseau*') { $resultats['MAJ-AUTO-JUDGE-PUBLISHED'] = "not proven: the revocation could not be read ($($j.sortie))" }
-            else { $resultats['MAJ-AUTO-JUDGE-PUBLISHED'] = "fail: $($j.sortie)" }
-            $t = Dire 'essai\A-app.exe' @('--juger-signature', (Resolve-Path essai\B-setup.exe).Path, $appli)
-            $t.sortie | Out-File -Encoding utf8 proofs\judgement-witness.txt
-            if ($t.code -ne 0 -and $t.objet -and [string]$t.objet.verdict -like 'Refuse*') { $resultats['MAJ-AUTO-JUDGE-WITNESS'] = "ok: a setup of the test signer is refused against the real launcher ($($t.objet.verdict))" }
-            else { $resultats['MAJ-AUTO-JUDGE-WITNESS'] = "fail: $($t.sortie)" }
-
-            # 3. the test build V over it (an ordinary setup /S), then the update server and its cases
-            $p = Start-Process -FilePath (Resolve-Path essai\A-setup.exe).Path -ArgumentList '/S' -Wait -PassThru
-            if ($p.ExitCode -ne 0 -or (Version-Affichee) -ne $env:VA) { throw "the test build $env:VA does not install over the start (code $($p.ExitCode), version '$(Version-Affichee)')" }
+            # 2. the update server and its cases
             New-Item -ItemType Directory -Force -Path serveur | Out-Null
             & node .github\ci\maj-essai.js prepare serveur $env:VA essai\setups.json | Out-File -Encoding utf8 proofs\cases.json
             if ($LASTEXITCODE -ne 0) { throw 'maj-essai.js prepare failed' }
@@ -329,8 +283,8 @@ jobs:
             Start-Sleep -Seconds 2
             $cas = Get-Content serveur\cases.json -Raw | ConvertFrom-Json
 
-            # 4. each refused case, and the one that is not newer: what the app says, nothing kept, and the setup never asked when it must not be
-            foreach ($nom in @('broken_signature', 'other_key', 'modified_setup', 'other_signer', 'no_timestamp', 'unsigned', 'bad_digest', 'wrong_size', 'not_newer', 'good')) {
+            # 3. each refused case, and the one that is not newer: what the app says, nothing kept, and the setup never asked when it must not be
+            foreach ($nom in @('altered_manifest', 'broken_signature', 'other_key', 'modified_setup', 'other_signer', 'no_timestamp', 'unsigned', 'bad_digest', 'wrong_size', 'not_newer', 'good')) {
               Remove-Item (Join-Path $maj 'setup-pret.exe') -Force -ErrorAction SilentlyContinue
               Avec-Cas $nom
               $r = Dire $appli @('--preparer-maj')
@@ -344,10 +298,11 @@ jobs:
               if ($attendu -eq 'prete' -and -not $garde) { $mal += 'the accepted setup is not kept' }
               if ($attendu -ne 'prete' -and $garde) { $mal += 'a refused setup is kept' }
               if (-not $cas.$nom.setup_may_be_asked -and $demande -gt 0) { $mal += "the setup was asked for $demande time(s)" }
+              if ((Version-Affichee) -ne $env:VA -or -not (Test-Path $appli)) { $mal += "the app is no longer $env:VA" }
               if ($mal.Count -eq 0) { $resultats["MAJ-AUTO-CASE-$nom"] = "ok: $attendu, setup asked $demande time(s)" } else { $resultats["MAJ-AUTO-CASE-$nom"] = 'fail: ' + ($mal -join ' ; ') }
             }
 
-            # 5. the update V -> V+1: the guard, setup /S, the new version started, the guard finished
+            # 4. the update V -> V+1: the guard, setup /S, the new version started, the guard finished
             Avec-Cas 'good'
             $r = Dire $appli @('--poser-maj')
             $r.sortie | Out-File -Encoding utf8 proofs\update-pose.txt
@@ -359,10 +314,10 @@ jobs:
             else { $resultats['MAJ-AUTO-UPDATE'] = "fail: code $($r.code), guard finished: $fini, version '$(Version-Affichee)' ($($r.sortie))" }
             Arreter-Appli
 
-            # 6. the code upgrade of the new version (its table), the memory kept (and its witness), an answer after
+            # 5. the code upgrade of the new version (its table: version_code V+1), the memory kept (and its witness), an answer after
             $p = Start-Process -FilePath $appli -ArgumentList @('--installer', '--', '-Coeur', 'local', '-Reseau', 'nat') -Wait -PassThru
             $vc = Code-Installe
-            if ($p.ExitCode -eq 0 -and $vc -eq [string]$cfg.published.version) { $resultats['MAJ-AUTO-CODE-UPGRADE'] = "ok: code_version $($cfg.start.version) -> $vc" } else { $resultats['MAJ-AUTO-CODE-UPGRADE'] = "fail: code $($p.ExitCode), code_version '$vc'" }
+            if ($p.ExitCode -eq 0 -and $vc -eq $env:VB) { $resultats['MAJ-AUTO-CODE-UPGRADE'] = "ok: code_version $tv -> $vc (the installer replayed with the table of $env:VB)" } else { $resultats['MAJ-AUTO-CODE-UPGRADE'] = "fail: code $($p.ExitCode), code_version '$vc'" }
             $r = Python-Fitra $fs ('lire ' + $marque)
             $w = Python-Fitra $fs ('lire ' + $jamais)
             if (-not ($w.objet -and $w.objet.ok -and [int]$w.objet.n -eq 0)) { $resultats['MAJ-AUTO-MEMORY-KEPT'] = "fail: the witness (a mark never stored) does not read 0 ($($w.sortie))" }
@@ -373,7 +328,7 @@ jobs:
             if ($r.objet -and $r.objet.ok) { $resultats['MAJ-AUTO-ANSWER-AFTER'] = "ok ($($r.objet.secondes) s)" } else { $resultats['MAJ-AUTO-ANSWER-AFTER'] = "fail: $($r.sortie)" }
             Arreter-Appli
 
-            # 7. the way back: V+2 announced, the setup of V+1 installed in its place; the app that starts is not V+2, it never says it
+            # 6. the way back: V+2 announced, the setup of V+1 installed in its place; the app that starts is not V+2, it never says it
             # started; after its delay the guard stops it, copies the saved app back, and the old app sets V+2 aside
             Avec-Cas 'back'
             $r = Dire $appli @('--poser-maj')
