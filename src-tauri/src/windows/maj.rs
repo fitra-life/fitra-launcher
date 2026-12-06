@@ -253,6 +253,9 @@ fn obtenir(url: &str, taille: Option<u64>) -> Result<Vec<u8>, ErreurMaj> {
     }
     let o = Command::new(curl()).args(&a).stdin(Stdio::null()).creation_flags(CREATE_NO_WINDOW).output().map_err(|e| ErreurMaj::Reseau(format!("curl : {e}")))?;
     if !o.status.success() {
+        if logique::depasse_la_taille_annoncee(o.status.code(), taille.is_some()) {
+            return Err(ErreurMaj::ArtefactModifie);
+        }
         return Err(ErreurMaj::Reseau(format!("curl code {} : {}", o.status.code().unwrap_or(-1), String::from_utf8_lossy(&o.stderr).trim())));
     }
     let n = o.stdout.len();

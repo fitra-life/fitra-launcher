@@ -204,9 +204,12 @@ jobs:
             $null = $p.Handle
             $p.WaitForExit()
             $code = [int]$p.ExitCode
-            $sortie = ((Get-Content $out -ErrorAction SilentlyContinue) + (Get-Content $err -ErrorAction SilentlyContinue)) -join "`n"
+            # the JSON line of the app is read on its stdout ONLY: its stderr follows it with no line break, and two single lines added by
+            # PowerShell are glued into one string (so each is kept as an array); both are kept in the proofs
+            $lignesOut = @(Get-Content $out -ErrorAction SilentlyContinue)
+            $sortie = ($lignesOut + @(Get-Content $err -ErrorAction SilentlyContinue)) -join "`n"
             $o = $null
-            try { $o = ($sortie -split "`n" | Where-Object { $_.Trim().StartsWith('{') } | Select-Object -Last 1) | ConvertFrom-Json } catch { }
+            try { $o = ($lignesOut | Where-Object { $_.Trim().StartsWith('{') } | Select-Object -Last 1) | ConvertFrom-Json } catch { }
             return @{ code = $code; sortie = $sortie; objet = $o }
           }
           function Dans-Fitra([string]$commande) { return ((& wsl.exe -d Fitra -u fitra --cd ~ --exec bash -lc $commande) -join "`n") }

@@ -86,6 +86,13 @@ pub fn arguments_curl_setup(base: &[String], taille: u64) -> Vec<String> {
     a
 }
 
+/// curl.exe s'arrete en code 63 (« Maximum file size exceeded ») quand le setup servi depasse `--max-filesize`, c'est-a-dire la
+/// taille ANNONCEE par latest.json (`arguments_curl_setup`) : ce setup n'est pas celui qui est annonce. C'est un refus, et non une
+/// panne du reseau a retenter une heure plus tard. Sans taille annoncee (le manifeste), rien ne change.
+pub fn depasse_la_taille_annoncee(code_curl: Option<i32>, taille_annoncee: bool) -> bool {
+    taille_annoncee && code_curl == Some(63)
+}
+
 // ---------- 2. la signature Authenticode ----------
 
 /// Ce que WinVerifyTrust et le certificat signataire disent d'un fichier (lu par `maj.rs`, jamais dans le texte d'un outil).
@@ -440,6 +447,17 @@ mod tests {
         let base: Vec<String> = ["--proto", "=https", "--max-filesize", "67108864", "--", "https://x"].iter().map(|s| s.to_string()).collect();
         let a = arguments_curl_setup(&base, 1234);
         assert_eq!(a, ["--proto", "=https", "--max-filesize", "1234", "--", "https://x"]);
+    }
+
+    #[test]
+    fn un_setup_plus_gros_qu_annonce_est_un_refus_pas_une_panne_du_reseau() {
+        assert!(depasse_la_taille_annoncee(Some(63), true), "curl 63 sur le setup : plus gros que la taille de latest.json");
+        // temoins : sans taille annoncee (le manifeste), ou un autre code de curl (6 resolution, 7 connexion, 28 delai, 35 TLS), ou
+        // aucun code (curl tue) : une panne du reseau, comme avant
+        assert!(!depasse_la_taille_annoncee(Some(63), false));
+        for c in [Some(6), Some(7), Some(28), Some(35), Some(0), Some(-1), None] {
+            assert!(!depasse_la_taille_annoncee(c, true), "{c:?}");
+        }
     }
 
     // ---- 2. la signature
