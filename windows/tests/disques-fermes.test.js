@@ -130,7 +130,7 @@ test("disques-fermes : canaris au contenu tire au hasard sur le runner, dans le 
   );
 });
 
-test("disques-fermes : la sonde (sh) lit, liste, ecrit, lance, et ne dit que vu / pas vu, jamais un chemin ni un contenu", () => {
+test("disques-fermes : la sonde (sh) lit, liste, ecrit, lance, et ne dit que vu / pas vu, jamais un chemin ni un contenu", { skip: process.platform === "win32" && "pas de /bin/sh sous Windows : la sonde est jouee dans WSL par construire.yml" }, () => {
   const s = chaine(juge(), "sonde");
   assert.ok(
     !s.includes('"') && !s.includes("\n"),
