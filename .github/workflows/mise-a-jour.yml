@@ -370,3 +370,442 @@ jobs:
           name: update-proofs
           path: proofs
           if-no-files-found: ignore
+
+  # The first passage from open disks to closed disks, reproduced. A private proof installed the previous release (its disks open to
+  # the user of the AI), then ran over it the setup of this version (/S) and the app --installer, each with Start-Process -Wait,
+  # while another WSL distribution was running: the step never returned and was cancelled at its time limit, with no log of the
+  # arrival kept. Here the same passage runs on free runners and says WHERE it blocks, and what was still running. The start is the
+  # public code of the previous release (the pinned commit REPRO_START, built as a test build like V above: the essai feature, a
+  # throwaway certificate), installed by its setup /S then --installer, with a memory. Then, in two variants of three, another
+  # distribution runs (made from the Ubuntu file the installer checked: nothing else is downloaded). The arrival is the test build of
+  # this commit (its table: the published one with version_code of this version, so the installer replays its Linux step), setup /S
+  # then --installer. Every wait is BOUNDED (setup 10 min, --installer 45 min) and waits for the started process only, never for its
+  # descendants (Start-Process -Wait waits for every descendant); every process started meanwhile is noted with its parent and its
+  # command line. On a block or a failure, a full record is kept (the processes, the log and installation.json of Fitra, the WSL
+  # distributions, the scheduled tasks of Fitra, and, as root with a time limit, wsl.conf, resolv.conf and fitra-partage in the
+  # distribution), the tree of the step is stopped by its process numbers, and the verdict names the step. It always uninstalls.
+  # What it proves: where the passage blocks, or that it does not (then the memory kept, with its witness, and the code_version of
+  # the arrival). Not proven here: the closed disks themselves (the installer checks them before it returns 0, and the job
+  # installation-complete of construire.yml proves them on a fresh installation), and a change of the code (the arrival carries the
+  # published code).
+  repro-passage-builds:
+    name: Passage from open to closed disks - test builds of the previous release (pinned commit) and of this commit
+    # on demand only: a diagnosis, never a gate on a release tag
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    runs-on: windows-2025
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: "0"
+      REPRO_START: f3decb9e14d71a3173ac4dc58abe5bb867f69383
+    outputs:
+      start: ${{ steps.rv.outputs.start }}
+      head: ${{ steps.rv.outputs.head }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: The start (the pinned commit of the previous release, at the version of the published table) and the arrival (this commit)
+        id: rv
+        run: |
+          mkdir -p repro/logs repro/table
+          tv=$(node -p "require('./.github/ci/maj-auto.json').table.version")
+          vh=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          git cat-file -e "$REPRO_START^{commit}" || { echo "::error::the commit of the start $REPRO_START is not in this repository"; exit 1; }
+          git show "$REPRO_START:src-tauri/tauri.conf.json" > repro/start-tauri.conf.json
+          vs=$(node -p "require('./repro/start-tauri.conf.json').version")
+          [ "$vs" = "$tv" ] || { echo "::error::the start is $vs, not the version of the published table $tv"; exit 1; }
+          echo "$vh" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' || { echo "::error::the version $vh is not X.Y.Z"; exit 1; }
+          { echo "start=$vs"; echo "head=$vh"; } >> "$GITHUB_OUTPUT"
+          echo "start: $REPRO_START ($vs); arrival: $(git rev-parse HEAD) ($vh)"
+      - name: Rust stable for the two test builds (x86_64-pc-windows-msvc)
+        run: |
+          rustup toolchain install stable --profile minimal --target x86_64-pc-windows-msvc
+          rustup default stable
+          { rustc -vV; cargo -V; } | tee repro/logs/tools.txt
+      - name: The tables - the published table for the start (checked against its signature), the same with version_code of this version for the arrival
+        env:
+          VH: ${{ steps.rv.outputs.head }}
+        run: |
+          tv=$(node -p "require('./.github/ci/maj-auto.json').table.version")
+          for f in SHA256SUMS SHA256SUMS.minisig "sources-$tv.json"; do
+            servi="${f/#SHA256SUMS/SHA256SUMS-$tv}"
+            curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -o "repro/table/$f" "https://fitra.life/telechargements/windows/$tv/$servi" || { echo "::error::the published table $tv cannot be downloaded ($servi)"; exit 1; }
+          done
+          node .github/ci/table-publiee.js repro/table "$tv" windows/sources.json repro/sources-start.json 2>&1 | tee -a repro/logs/tables.txt
+          node .github/ci/table-publiee.js --table-b repro/sources-start.json "$VH" repro/sources-head.json 2>&1 | tee -a repro/logs/tables.txt
+      - name: A throwaway test certificate for the two test builds (its root is trusted on the runners of this proof only)
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $tag = [guid]::NewGuid().ToString('N').Substring(0, 8)
+          $until = (Get-Date).AddDays(2)
+          $rootCert = New-SelfSignedCertificate -Type Custom -Subject "CN=Fitra passage test root $tag" -KeyUsage CertSign, CRLSign, DigitalSignature -TextExtension @('2.5.29.19={critical}{text}ca=1&pathlength=0') -KeyAlgorithm RSA -KeyLength 3072 -CertStoreLocation Cert:\CurrentUser\My -NotAfter $until
+          $signer = New-SelfSignedCertificate -Type CodeSigningCert -Subject "CN=Fitra passage test signer $tag" -Signer $rootCert -KeyAlgorithm RSA -KeyLength 3072 -CertStoreLocation Cert:\CurrentUser\My -NotAfter $until
+          $rootFile = Join-Path (Get-Location).Path 'repro\passage-root.cer'
+          Export-Certificate -Cert $rootCert -FilePath $rootFile | Out-Null
+          Import-Certificate -FilePath $rootFile -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
+          $tool = @(Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending)[0].FullName
+          if (-not $tool) { throw 'signtool.exe of the Windows SDK is missing' }
+          $stamp = 'http://timestamp.digicert.com'
+          $conf = [ordered]@{ bundle = [ordered]@{ windows = [ordered]@{ signCommand = [ordered]@{ cmd = $tool; args = @('sign', '/sha1', $signer.Thumbprint, '/fd', 'sha256', '/tr', $stamp, '/td', 'sha256', '/d', 'Fitra', '%1') } } } }
+          $conf | ConvertTo-Json -Depth 6 | Out-File -Encoding ascii src-tauri\signature-passage.conf.json
+      - name: The two test builds - the start at the pinned commit, then this commit (the essai feature, the throwaway signature, Cargo.lock respected)
+        run: |
+          export FITRA_MAJ_CLE="$(node -e "process.stdout.write(require('./windows/sources.json').cle_publique.join(','))")"
+          signe="$(pwd -W)/src-tauri/signature-passage.conf.json"
+          ici=$(git rev-parse HEAD)
+          icones() {
+            npx --yes @tauri-apps/cli@2.12.6 icon src-tauri/icons/icon.svg --output "repro/logs/icons-$1" 2>&1 | tee -a repro/logs/icons.log
+            test -f "repro/logs/icons-$1/icon.ico" || { echo "::error::tauri icon did not make icon.ico ($1)"; exit 1; }
+            cp "repro/logs/icons-$1/icon.ico" src-tauri/icons/icon.ico
+            if [ -f "repro/logs/icons-$1/icon.png" ]; then cp "repro/logs/icons-$1/icon.png" src-tauri/icons/icon.png; fi
+            npx --yes @tauri-apps/cli@2.12.6 icon src-tauri/icons/tray.svg --output "repro/logs/tray-$1" --png 44 2>&1 | tee -a repro/logs/icons.log
+            cp "repro/logs/tray-$1"/*.png src-tauri/icons/tray.png
+          }
+          paquet() {
+            cp "repro/sources-$1.json" windows/sources.json
+            npx --yes @tauri-apps/cli@2.12.6 build --bundles nsis --target x86_64-pc-windows-msvc --features essai --config "$signe" -- --locked 2>&1 | tee "repro/logs/build-$1.log"
+            set -- "$1" src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe
+            [ "$#" -eq 2 ] && [ -f "$2" ] || { echo "::error::one setup expected for $1"; exit 1; }
+            cp "$2" "repro/$1-setup.exe"
+            rm -f "$2"
+          }
+          git checkout --detach "$REPRO_START"
+          icones start
+          paquet start
+          git checkout -f --detach "$ici"
+          icones head
+          paquet head
+          git checkout -- windows/sources.json
+          rm -f src-tauri/signature-passage.conf.json
+      - name: Keep the two test setups, the root of their throwaway certificate, the tables and the build logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: passage-builds
+          path: repro
+          if-no-files-found: ignore
+          retention-days: 7
+
+  repro-passage:
+    name: Passage from open to closed disks (${{ matrix.variant }}) - bounded waits, a full record on a block, uninstalled at the end
+    needs: repro-passage-builds
+    runs-on: windows-2025
+    timeout-minutes: 210
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: other-distribution-running
+            other: "1"
+            model: "0"
+          - variant: alone
+            other: "0"
+            model: "0"
+          - variant: other-distribution-running-with-model
+            other: "1"
+            model: "1"
+    defaults:
+      run:
+        shell: powershell
+    env:
+      FITRA_LANCEUR_CI: "1"
+      FITRA_ESSAI_SANS_MODELE: ${{ matrix.model == '0' && '1' || '0' }}
+      REPRO_VARIANT: ${{ matrix.variant }}
+      REPRO_OTHER: ${{ matrix.other }}
+      REPRO_MODEL: ${{ matrix.model }}
+      VS: ${{ needs.repro-passage-builds.outputs.start }}
+      VH: ${{ needs.repro-passage-builds.outputs.head }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: passage-builds
+          path: repro
+      - name: The start (previous release, setup /S then --installer, a memory), another distribution or not, the arrival (this commit, setup /S then --installer), every wait bounded
+        timeout-minutes: 170
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:WSL_UTF8 = '1'
+          $record = Join-Path (Get-Location).Path 'record'
+          New-Item -ItemType Directory -Force -Path $record | Out-Null
+          $verdicts = [ordered]@{}
+          $fitraData = Join-Path $env:LOCALAPPDATA 'Fitra'
+          $appDir = Join-Path $env:LOCALAPPDATA 'Programs\Fitra'
+          $app = Join-Path $appDir 'fitra-logiciel.exe'
+          $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Fitra'
+          $other = 'ReproOther'
+          $otherBoot = ''
+          $installerArgs = @('--installer', '--', '-Coeur', 'local', '-Reseau', 'nat')
+          if ($env:REPRO_MODEL -ne '1') { $installerArgs += '-SansModele' }
+          # the root of the throwaway certificate of the two test builds, trusted on this runner only
+          Import-Certificate -FilePath (Join-Path (Get-Location).Path 'repro\passage-root.cer') -CertStoreLocation Cert:\LocalMachine\Root | Out-Null
+          function Shown-Version { try { return [string](Get-ItemProperty $uninstallKey).DisplayVersion } catch { return '' } }
+          function Installed-Code { try { return [string](Get-Content (Join-Path $fitraData 'installation.json') -Raw | ConvertFrom-Json).code_version } catch { return '' } }
+          function Log-Lines { $j = Join-Path $fitraData 'journal.log'; if (Test-Path $j) { return @(Get-Content $j) }; return @() }
+          function Last-Log-Line { $l = @(Log-Lines | Where-Object { $_.Trim() }); if ($l.Count -eq 0) { return '(no log)' }; $t = [string]$l[-1]; if ($t.Length -gt 200) { $t = $t.Substring(0, 200) }; return $t }
+          # a command with a time limit: its output in a file, only this process waited for (never its descendants), stopped when late
+          function Bounded([string]$exe, [string[]]$a, [int]$seconds, [string]$stdin = '') {
+            $o = Join-Path $env:RUNNER_TEMP ('bounded-' + [guid]::NewGuid().ToString('N') + '.txt')
+            $line = ($a | ForEach-Object { '"' + $_ + '"' }) -join ' '
+            if ($stdin) { $p = Start-Process -FilePath $exe -ArgumentList $line -PassThru -NoNewWindow -RedirectStandardInput $stdin -RedirectStandardOutput $o -RedirectStandardError ($o + '.err') }
+            else { $p = Start-Process -FilePath $exe -ArgumentList $line -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError ($o + '.err') }
+            $null = $p.Handle
+            $done = $p.WaitForExit($seconds * 1000)
+            if (-not $done) { Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue }
+            $text = (@(Get-Content $o -ErrorAction SilentlyContinue) + @(Get-Content ($o + '.err') -ErrorAction SilentlyContinue) | ForEach-Object { ([string]$_) -replace "`0", '' }) -join "`n"
+            return @{ done = $done; code = $(if ($done) { [int]$p.ExitCode } else { -1 }); text = $text }
+          }
+          # fitra never reads a file of Windows (the disks are closed to it after the passage): the bytes come on the standard input of
+          # wsl.exe, root only goes to the home of fitra, and fitra writes them there
+          function Give-To-Fitra([string]$source, [string]$name) {
+            $g = Bounded 'wsl.exe' @('-d', 'Fitra', '-u', 'root', '--cd', '/', '--exec', 'sh', '-c', 'IFS=; set -f; cd ~fitra && exec runuser -u fitra -- dd of=.fitra-repro-$1 status=none', 'sh', $name) 120 $source
+            if (-not $g.done -or $g.code -ne 0) { throw "the file $name could not be given to fitra (code $($g.code)): $($g.text)" }
+            return ('~/.fitra-repro-' + $name)
+          }
+          function Fitra-Python([string]$source, [string]$name, [string]$arg) {
+            $copy = Give-To-Fitra $source $name
+            $port = [string](Get-Content (Join-Path $fitraData 'installation.json') -Raw | ConvertFrom-Json).ports.cockpit
+            $cmd = 'cd ~/Desktop/anamnese && L=; if [ -x ~/.fitra/bin/fitra-service ]; then L=~/.fitra/bin/fitra-service; fi; COCKPIT_PORT=' + $port + ' JARVIS_DIR=$HOME/AIOS/jarvis $L .venv/bin/python ' + $copy + ' ' + $arg
+            $g = Bounded 'wsl.exe' @('-d', 'Fitra', '-u', 'fitra', '--cd', '~', '--exec', 'bash', '-lc', $cmd) 300
+            $o = $null
+            try { $o = (@($g.text -split "`n") | Where-Object { $_.Trim().StartsWith('{') } | Select-Object -Last 1) | ConvertFrom-Json } catch { }
+            return @{ text = $g.text; obj = $o }
+          }
+          function Is-Running([string]$d) { $r = Bounded 'wsl.exe' @('--list', '--running', '--quiet') 60; return (@($r.text -split "`n" | ForEach-Object { $_.Trim() }) -contains $d) }
+          # when a distribution started: the id of the WSL virtual machine and the start time of its pid 1
+          function Started-At([string]$d) {
+            $r = Bounded 'wsl.exe' @('-d', $d, '-u', 'root', '--cd', '/', '--exec', 'sh', '-c', 'cat /proc/sys/kernel/random/boot_id; cut -d '' '' -f 22 /proc/1/stat') 60
+            $l = @($r.text -split "`n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+            if (-not $r.done -or $r.code -ne 0 -or $l.Count -ne 2) { return '' }
+            return ($l[0] + ':' + $l[1])
+          }
+          # every process seen while a bounded step runs (a snapshot every 20 s), and every process start Windows reports
+          $seen = @{}
+          function Note-Processes {
+            foreach ($x in @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)) {
+              $k = [string]$x.ProcessId + '@' + [string]$x.CreationDate
+              if (-not $seen.ContainsKey($k)) { $seen[$k] = [pscustomobject]@{ pid = [int]$x.ProcessId; ppid = [int]$x.ParentProcessId; name = [string]$x.Name; created = $x.CreationDate; cmd = [string]$x.CommandLine } }
+            }
+          }
+          $trace = $false
+          try { Register-CimIndicationEvent -ClassName Win32_ProcessStartTrace -SourceIdentifier ReproStarts -ErrorAction Stop; $trace = $true } catch { Write-Host "no process start trace: $($_.Exception.Message)" }
+          function Edges([datetime]$since) {
+            $l = @($seen.Values | Where-Object { $_.created -and $_.created -ge $since })
+            if ($trace) { $l += @(Get-Event -SourceIdentifier ReproStarts -ErrorAction SilentlyContinue | Where-Object { $_.TimeGenerated -ge $since } | ForEach-Object { $e = $_.SourceEventArgs.NewEvent; [pscustomobject]@{ pid = [int]$e.ProcessID; ppid = [int]$e.ParentProcessID; name = [string]$e.ProcessName; created = $_.TimeGenerated; cmd = '' } }) }
+            return $l
+          }
+          function Descendants([int]$root, $edges) {
+            $d = @{}
+            $d[$root] = $true
+            do { $more = $false; foreach ($e in $edges) { if ($d.ContainsKey($e.ppid) -and -not $d.ContainsKey($e.pid)) { $d[$e.pid] = $true; $more = $true } } } while ($more)
+            $d.Remove($root)
+            return @($d.Keys)
+          }
+          # a bounded step: Start-Process WITHOUT -Wait (it would also wait for every descendant), the handle read first (or Windows
+          # PowerShell loses the exit code), then WaitForExit by slices of 20 s up to the bound
+          function Watch-Step([string]$step, [string]$exe, [string[]]$a, [int]$minutes) {
+            $start = Get-Date
+            Note-Processes
+            $p = Start-Process -FilePath $exe -ArgumentList $a -PassThru
+            $null = $p.Handle
+            $done = $false
+            $limit = $start.AddMinutes($minutes)
+            while (-not $done -and (Get-Date) -lt $limit) { Note-Processes; $done = $p.WaitForExit(20000) }
+            Note-Processes
+            $edges = Edges $start
+            $desc = Descendants $p.Id $edges
+            $alive = @()
+            foreach ($id in $desc) {
+              $x = Get-CimInstance Win32_Process -Filter "ProcessId = $id" -ErrorAction SilentlyContinue
+              if ($x -and $x.CreationDate -ge $start) { $alive += ('{0} {1} (parent {2}): {3}' -f $x.ProcessId, $x.Name, $x.ParentProcessId, $x.CommandLine) }
+            }
+            @($edges | Where-Object { $_.pid -eq $p.Id -or $desc -contains $_.pid } | Sort-Object created | ForEach-Object { '{0} {1} <- {2}: {3}' -f $_.pid, $_.name, $_.ppid, $_.cmd }) | Out-File -Encoding utf8 (Join-Path $record ($step + '-descendants.txt'))
+            return @{ done = $done; code = $(if ($done) { [int]$p.ExitCode } else { $null }); pid = $p.Id; start = $start; minutes = [math]::Round(((Get-Date) - $start).TotalMinutes, 1); desc = $desc; alive = $alive }
+          }
+          # only the processes of this step, by their numbers (each one started after the step began)
+          function Stop-Tree($s) {
+            foreach ($id in @($s.desc) + @($s.pid)) {
+              $x = Get-CimInstance Win32_Process -Filter "ProcessId = $id" -ErrorAction SilentlyContinue
+              if ($x -and $x.CreationDate -ge $s.start) { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
+            }
+          }
+          $rootProbe = 'echo == wsl.conf; cat /etc/wsl.conf; echo == resolv.conf; ls -l /etc/resolv.conf; echo == fitra-partage; systemctl status fitra-partage.service --no-pager --lines=30; cat /run/fitra-partage.etat; echo == systemd; systemctl is-system-running; systemctl --failed --no-pager; echo == mounts; findmnt -rn -o TARGET,FSTYPE,OPTIONS | head -80; echo == processes; ps -eo pid,ppid,user,etime,args | head -200; echo == end'
+          # the record of a block or a failure: every command of WSL has its own time limit (a hung wsl.exe must not hang the record)
+          function Record([string]$when) {
+            $d = Join-Path $record ('record-' + $when)
+            New-Item -ItemType Directory -Force -Path $d | Out-Null
+            try {
+              Get-CimInstance Win32_Process | Sort-Object ProcessId | Select-Object ProcessId, ParentProcessId, Name, CreationDate, CommandLine | ConvertTo-Json -Depth 3 | Out-File -Encoding utf8 (Join-Path $d 'processes.json')
+              foreach ($n in @('journal.log', 'installation.json')) { Copy-Item (Join-Path $fitraData $n) (Join-Path $d $n) -ErrorAction SilentlyContinue }
+              @(Get-ScheduledTask -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -like 'Fitra*' } | ForEach-Object { $t = $_; $i = $t | Get-ScheduledTaskInfo -ErrorAction SilentlyContinue; [pscustomobject]@{ name = $t.TaskName; state = [string]$t.State; actions = (@($t.Actions | ForEach-Object { [string]$_.Execute + ' ' + [string]$_.Arguments }) -join ' ; '); last_run = [string]$i.LastRunTime; last_result = [string]$i.LastTaskResult } }) | ConvertTo-Json -Depth 3 | Out-File -Encoding utf8 (Join-Path $d 'scheduled-tasks.json')
+              $w = [ordered]@{}
+              $w['wsl -l -v'] = Bounded 'wsl.exe' @('-l', '-v') 60
+              $w['wsl --list --running'] = Bounded 'wsl.exe' @('--list', '--running') 60
+              $w['wsl --version'] = Bounded 'wsl.exe' @('--version') 60
+              $w['Fitra, as root, with a time limit'] = Bounded 'wsl.exe' @('-d', 'Fitra', '-u', 'root', '--cd', '/', '--exec', 'timeout', '90', 'sh', '-c', $rootProbe) 120
+              @($w.Keys | ForEach-Object { '== ' + $_ + ' (finished: ' + $w[$_].done + ', code ' + $w[$_].code + ')'; $w[$_].text }) | Out-File -Encoding utf8 (Join-Path $d 'wsl.txt')
+            } catch { ('record incomplete: ' + $_.Exception.Message) | Out-File -Encoding utf8 -Append (Join-Path $d 'record-error.txt') }
+          }
+          # a bounded step and its verdict; on a block or a failure: the record, then (on a block) the tree stopped, and the passage ends
+          function Bounded-Step([string]$key, [string]$step, [string]$what, [string]$exe, [string[]]$a, [int]$minutes) {
+            $s = Watch-Step $step $exe $a $minutes
+            if (-not $s.done) {
+              $verdicts[$key] = "fail: blocked at $what (still running after $minutes min; last line of the log: $(Last-Log-Line))"
+              Record $step
+              Stop-Tree $s
+              throw "blocked at $what"
+            }
+            if ($s.alive.Count -gt 0) { $verdicts[$key + '-LEFT-RUNNING'] = "information: $($s.alive.Count) process(es) started under $what still run after it ended (a Start-Process -Wait on it would wait for them): " + ($s.alive -join ' | ') }
+            if ($s.code -ne 0) {
+              $verdicts[$key] = "fail: $what returned $($s.code) after $($s.minutes) min (last line of the log: $(Last-Log-Line))"
+              Record $step
+              throw "$what failed"
+            }
+            $verdicts[$key] = "ok: $what returned 0 in $($s.minutes) min"
+          }
+          $pyMemory = @'
+          import json, os, sqlite3, sys
+          sys.path.insert(0, os.getcwd())
+          import config
+          mark = sys.argv[2]
+          try:
+              if sys.argv[1] == "store":
+                  from memory import Memory
+                  Memory().add("episodic", "Memory of the passage test: " + mark, importance=0.9, extract_facets=False)
+              db = sqlite3.connect(str(config.DB_PATH))
+              n = db.execute("SELECT count(*) FROM episodes WHERE instr(content, ?) > 0", (mark,)).fetchone()[0]
+              print(json.dumps({"ok": True, "n": n}))
+          except Exception as e:
+              print(json.dumps({"ok": False, "error": (type(e).__name__ + ": " + str(e))[:300]}))
+          '@
+          $pyFile = Join-Path $env:RUNNER_TEMP 'repro-memory.py'
+          [IO.File]::WriteAllText($pyFile, (($pyMemory -split "`r?`n") -join "`n") + "`n", (New-Object System.Text.UTF8Encoding($false)))
+          $mark = 'mark-' + [guid]::NewGuid().ToString('N')
+          $never = 'mark-' + [guid]::NewGuid().ToString('N')
+          $logStart = 0
+          try {
+            # 1. the start: the previous release (its setup /S, then the app --installer), and a memory
+            Bounded-Step 'REPRO-START-SETUP' 'start-setup' "the setup /S of the start ($env:VS)" (Join-Path (Get-Location).Path 'repro\start-setup.exe') @('/S') 10
+            if ((Shown-Version) -ne $env:VS -or -not (Test-Path $app)) { $verdicts['REPRO-START-SETUP'] = "fail: the start shows the version '$(Shown-Version)', the app is there: $(Test-Path $app)"; Record 'start-setup'; throw 'the start is not installed' }
+            Bounded-Step 'REPRO-START-INSTALLER' 'start-installer' "the app --installer of the start ($env:VS)" $app $installerArgs 45
+            if ((Installed-Code) -ne $env:VS) { $verdicts['REPRO-START-INSTALLER'] = "fail: code_version '$(Installed-Code)' after the start, not $env:VS"; Record 'start-installer'; throw 'the start has not its code' }
+            $m = Fitra-Python $pyFile 'repro-memory.py' ('store ' + $mark)
+            $m.text | Out-File -Encoding utf8 (Join-Path $record 'memory-stored.txt')
+            if ($m.obj -and $m.obj.ok -and [int]$m.obj.n -eq 1) { $verdicts['REPRO-MEMORY-STORED'] = "ok: 1 memory $mark" } else { $verdicts['REPRO-MEMORY-STORED'] = "fail: the memory is not stored ($($m.text))" }
+            (Bounded 'wsl.exe' @('-d', 'Fitra', '-u', 'root', '--cd', '/', '--exec', 'cat', '/etc/wsl.conf') 60).text | Out-File -Encoding utf8 (Join-Path $record 'wsl.conf-of-the-start.txt')
+
+            # 2. another distribution that runs during the passage (two variants of three), made from the Ubuntu file the installer checked
+            if ($env:REPRO_OTHER -eq '1') {
+              $table = Get-Content (Join-Path $appDir 'windows\sources.json') -Raw | ConvertFrom-Json
+              $ubuntu = @($table.paquets | Where-Object { $_.id -eq 'ubuntu' })
+              $tar = ''
+              if ($ubuntu.Count -eq 1) { $tar = Join-Path $fitraData ('telechargements\' + ([Uri][string]$ubuntu[0].url).Segments[-1]) }
+              if (-not $tar -or -not (Test-Path -LiteralPath $tar) -or (Get-FileHash -Algorithm SHA256 -LiteralPath $tar).Hash.ToLower() -ne ([string]$ubuntu[0].sha256).ToLower()) {
+                $verdicts['REPRO-OTHER-RUNNING'] = 'fail: no Ubuntu file checked by the installer to make the other distribution: this variant would prove nothing more'
+                throw 'no other distribution'
+              }
+              $otherDir = Join-Path $env:RUNNER_TEMP 'repro-other'
+              New-Item -ItemType Directory -Force -Path $otherDir | Out-Null
+              (Bounded 'wsl.exe' @('--import', $other, $otherDir, $tar, '--version', '2') 600).text | Out-File -Encoding utf8 (Join-Path $record 'other-import.txt')
+              [void](Bounded 'wsl.exe' @('-d', $other, '-u', 'root', '--cd', '/', '--exec', 'sh', '-c', 'printf ''[boot]\nsystemd=false\n'' > /etc/wsl.conf') 120)
+              [void](Bounded 'wsl.exe' @('--terminate', $other) 60)
+              $otherProc = Start-Process -FilePath 'wsl.exe' -ArgumentList @('-d', $other, '--exec', '/bin/sleep', 'infinity') -WindowStyle Hidden -PassThru
+              [string]$otherProc.Id | Out-File -Encoding ascii (Join-Path $env:RUNNER_TEMP 'repro-other.pid')
+              for ($i = 0; $i -lt 60 -and -not (Is-Running $other); $i++) { Start-Sleep -Seconds 1 }
+              $otherBoot = Started-At $other
+              if ((Is-Running $other) -and $otherBoot) { $verdicts['REPRO-OTHER-RUNNING'] = "ok: $other runs during the passage (started $otherBoot)" }
+              else { $verdicts['REPRO-OTHER-RUNNING'] = "fail: the other distribution does not run (start '$otherBoot')"; throw 'no other distribution' }
+            } else { $verdicts['REPRO-OTHER-RUNNING'] = 'information: no other distribution in this variant' }
+
+            # 3. the arrival: this commit, its setup /S then the app --installer, each bounded
+            $logStart = @(Log-Lines).Count
+            Bounded-Step 'REPRO-ARRIVAL-SETUP' 'arrival-setup' "the setup /S of the arrival ($env:VH)" (Join-Path (Get-Location).Path 'repro\head-setup.exe') @('/S') 10
+            if ((Shown-Version) -ne $env:VH -or -not (Test-Path $app)) { $verdicts['REPRO-ARRIVAL-SETUP'] = "fail: the arrival shows the version '$(Shown-Version)', the app is there: $(Test-Path $app)"; Record 'arrival-setup'; throw 'the arrival is not installed' }
+            Bounded-Step 'REPRO-ARRIVAL-INSTALLER' 'arrival-installer' "the app --installer of the arrival ($env:VH)" $app $installerArgs 45
+
+            # 4. it did not block: the code of the arrival, the memory kept (and its witness), the other distribution after, a record
+            $vc = Installed-Code
+            if ($vc -eq $env:VH) { $verdicts['REPRO-CODE-VERSION'] = "ok: code_version $env:VS -> $vc" } else { $verdicts['REPRO-CODE-VERSION'] = "fail: code_version '$vc', expected $env:VH" }
+            $kept = Fitra-Python $pyFile 'repro-memory.py' ('read ' + $mark)
+            $wit = Fitra-Python $pyFile 'repro-memory.py' ('read ' + $never)
+            ($kept.text + "`n" + $wit.text) | Out-File -Encoding utf8 (Join-Path $record 'memory-after.txt')
+            if (-not ($wit.obj -and $wit.obj.ok -and [int]$wit.obj.n -eq 0)) { $verdicts['REPRO-MEMORY-KEPT'] = "fail: the witness (a mark never stored) does not read 0 ($($wit.text))" }
+            elseif ($kept.obj -and $kept.obj.ok -and [int]$kept.obj.n -eq 1) { $verdicts['REPRO-MEMORY-KEPT'] = "ok: the memory $mark is still there (witness: a mark never stored reads 0)" }
+            else { $verdicts['REPRO-MEMORY-KEPT'] = "fail: the memory is gone ($($kept.text))" }
+            if ($env:REPRO_OTHER -eq '1') {
+              $after = Started-At $other
+              if (-not (Is-Running $other)) { $verdicts['REPRO-OTHER-AFTER'] = 'information: the other distribution no longer runs' }
+              elseif ($after -eq $otherBoot) { $verdicts['REPRO-OTHER-AFTER'] = 'information: the other distribution still runs, same start' }
+              else { $verdicts['REPRO-OTHER-AFTER'] = "information: the other distribution was restarted ($otherBoot -> $after)" }
+            }
+            Record 'arrival-done'
+          } catch {
+            if (@($verdicts.Values | Where-Object { ([string]$_).StartsWith('fail') }).Count -eq 0) { $verdicts['REPRO-ERROR'] = 'fail: ' + $_.Exception.Message; Record 'error' }
+          } finally {
+            @(Log-Lines | Select-Object -Skip $logStart) | Out-File -Encoding utf8 (Join-Path $record 'log-of-the-arrival.log')
+            Copy-Item (Join-Path $fitraData 'journal.log') (Join-Path $record 'journal.log') -ErrorAction SilentlyContinue
+            Copy-Item (Join-Path $fitraData 'installation.json') (Join-Path $record 'installation.json') -ErrorAction SilentlyContinue
+            # the verdict of the passage: ok only if every required verdict is there AND ok; a block names its step
+            $required = @('REPRO-START-SETUP', 'REPRO-START-INSTALLER', 'REPRO-MEMORY-STORED', 'REPRO-ARRIVAL-SETUP', 'REPRO-ARRIVAL-INSTALLER', 'REPRO-CODE-VERSION', 'REPRO-MEMORY-KEPT')
+            if ($env:REPRO_OTHER -eq '1') { $required += 'REPRO-OTHER-RUNNING' }
+            $blocked = @($verdicts.Values | Where-Object { ([string]$_).StartsWith('fail: blocked at ') })
+            $missing = @($required | Where-Object { -not ([string]$verdicts[$_]).StartsWith('ok:') })
+            if ($blocked.Count -gt 0) { $verdicts['REPRO-PASSAGE'] = 'fail: ' + ([string]$blocked[0]).Substring(6) }
+            elseif ($missing.Count -gt 0) { $verdicts['REPRO-PASSAGE'] = 'fail: not ok or missing: ' + ($missing -join ', ') }
+            else { $verdicts['REPRO-PASSAGE'] = "ok: the passage $env:VS -> $env:VH did not block ($env:REPRO_VARIANT)" }
+            $verdicts | ConvertTo-Json | Out-File -Encoding utf8 (Join-Path $record 'results.json')
+            $verdicts.GetEnumerator() | ForEach-Object { Write-Host ($_.Key + ': ' + $_.Value) }
+          }
+          if (@($verdicts.Values | Where-Object { ([string]$_).StartsWith('fail') }).Count -ne 0) { exit 1 }
+      - name: Uninstall anyway (uninstall.exe /S, bounded), and remove the other distribution
+        if: always()
+        timeout-minutes: 25
+        run: |
+          $ErrorActionPreference = 'Continue'
+          $env:WSL_UTF8 = '1'
+          New-Item -ItemType Directory -Force -Path record | Out-Null
+          $end = [ordered]@{}
+          $dir = Join-Path $env:LOCALAPPDATA 'Programs\Fitra'
+          $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Fitra'
+          if (-not (Test-Path $key)) { $end['REPRO-UNINSTALL'] = 'information: nothing to uninstall (no uninstall entry)' }
+          else {
+            $env:FITRA_DESINSTALL_SANS_EXPORT = '1'
+            $u = Start-Process -FilePath (Join-Path $dir 'uninstall.exe') -ArgumentList @('/S', "_?=$dir") -PassThru
+            $null = $u.Handle
+            if (-not $u.WaitForExit(15 * 60 * 1000)) {
+              $end['REPRO-UNINSTALL'] = 'fail: blocked at the uninstall (still running after 15 min)'
+              Get-CimInstance Win32_Process | Sort-Object ProcessId | Select-Object ProcessId, ParentProcessId, Name, CreationDate, CommandLine | ConvertTo-Json -Depth 3 | Out-File -Encoding utf8 record\processes-uninstall-blocked.json
+              Stop-Process -Id $u.Id -Force -ErrorAction SilentlyContinue
+            }
+            elseif ($u.ExitCode -ne 0 -or (Test-Path $key) -or (Test-Path (Join-Path $env:LOCALAPPDATA 'Fitra'))) { $end['REPRO-UNINSTALL'] = "fail: code $($u.ExitCode), entry left: $(Test-Path $key), Fitra folder left: $(Test-Path (Join-Path $env:LOCALAPPDATA 'Fitra'))" }
+            else { $end['REPRO-UNINSTALL'] = 'ok: uninstall.exe /S removed the app, its entry and the Fitra folder' }
+          }
+          # the other distribution: its sleep stopped by its process number (ours), then unregistered, with a time limit
+          $pf = Join-Path $env:RUNNER_TEMP 'repro-other.pid'
+          if (Test-Path $pf) {
+            $id = [int](Get-Content $pf -Raw).Trim()
+            $x = Get-Process -Id $id -ErrorAction SilentlyContinue
+            if ($x -and $x.ProcessName -eq 'wsl') { Stop-Process -Id $id -Force -ErrorAction SilentlyContinue }
+            $w = Start-Process -FilePath 'wsl.exe' -ArgumentList @('--unregister', 'ReproOther') -PassThru -WindowStyle Hidden
+            $null = $w.Handle
+            if ($w.WaitForExit(120 * 1000)) { $end['REPRO-OTHER-REMOVED'] = "information: wsl --unregister returned $($w.ExitCode)" } else { Stop-Process -Id $w.Id -Force -ErrorAction SilentlyContinue; $end['REPRO-OTHER-REMOVED'] = 'information: wsl --unregister did not return in 2 min' }
+          }
+          $end | ConvertTo-Json | Out-File -Encoding utf8 record\uninstall.json
+          $end.GetEnumerator() | ForEach-Object { Write-Host ($_.Key + ': ' + $_.Value) }
+          if (@($end.Values | Where-Object { ([string]$_).StartsWith('fail') }).Count -ne 0) { exit 1 }
+      - name: Keep the record of the passage
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: passage-record-${{ matrix.variant }}
+          path: record
+          if-no-files-found: ignore
+          retention-days: 14

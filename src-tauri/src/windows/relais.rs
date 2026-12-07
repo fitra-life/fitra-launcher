@@ -327,6 +327,8 @@ pub fn ouvrir(app: &AppHandle, port_cockpit: u16) -> Result<(), String> {
     // la preuve d'abord, avant toute fenetre : un cockpit qui ne prouve pas qui il est n'en recoit aucune
     let premiere = amont.connexion(true)?;
     amont.libres.lock().unwrap_or_else(|e| e.into_inner()).push(premiere);
+    // la page « Façonner mon IA » : le canal du lanceur de claude.exe (une seule fois par logiciel), vers ce meme cockpit prouve
+    super::faconner::demarrer(super::faconner::canal_de_production(adresse, port_cockpit, amont.jeton.clone(), crate::cockpit::preuve_attendue, crate::windows::jeton::nonce));
     let blanc: tauri::Url = "about:blank".parse().map_err(|_| exe::MESSAGE_RELAIS.to_string())?;
     let fenetre = WebviewWindowBuilder::new(app, "cockpit", WebviewUrl::External(blanc)).title("Fitra").inner_size(900.0, 640.0).build().map_err(|e| e.to_string())?;
     let h = app.clone();
@@ -350,6 +352,12 @@ pub fn ouvrir(app: &AppHandle, port_cockpit: u16) -> Result<(), String> {
                             }
                             return Ok(());
                         };
+                        // le canal du lanceur de claude.exe (page « Façonner mon IA ») : jamais depuis la page, quelle que soit son ecriture
+                        if super::faconner_logique::reserve_au_lanceur(&chemin) {
+                            let r = env2.CreateWebResourceResponse(None::<&IStream>, 403, &HSTRING::from("Forbidden"), &HSTRING::from(""))?;
+                            args.SetResponse(&r)?;
+                            return Ok(());
+                        }
                         let deferral = args.GetDeferral()?;
                         let objets = DuFilPrincipal(args, deferral, env2.clone());
                         let (h3, a3) = (h2.clone(), amont2.clone());

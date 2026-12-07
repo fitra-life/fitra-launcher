@@ -66,6 +66,12 @@ jobs:
             rustc --edition 2021 --test "$w/$f.rs" -o "logique-tests/$f.exe"
             "./logique-tests/$f.exe"
           done
+          # faconner_logique.rs uses exe.rs: a root that declares both modules, when this copy has it
+          if [ -f "$w/faconner_logique.rs" ]; then
+            printf '#![allow(dead_code)]\n#[path = "../src-tauri/src/windows/exe.rs"]\nmod exe;\n#[path = "../src-tauri/src/windows/faconner_logique.rs"]\nmod faconner_logique;\n' > logique-tests/racine.rs
+            rustc --edition 2021 --test -A warnings logique-tests/racine.rs -o logique-tests/faconner_logique.exe
+            ./logique-tests/faconner_logique.exe
+          fi
 
   cargo:
     name: Rust tests of the library and the launcher, built for x86_64-pc-windows-msvc (Cargo.lock respected)

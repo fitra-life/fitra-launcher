@@ -109,6 +109,55 @@ pub fn environnement(d: &Dossiers, table: &Table, extra: &[(&str, String)]) -> V
     e
 }
 
+/// (page « Façonner mon IA ») Le VRAI dossier personnel de la personne, pour le cockpit SEUL (JARVIS_HOME_PERSONNE : jamais un nom FITRA_*,
+/// que verifier-release refuse dans le binaire). Le cockpit ne s'en sert que pour chercher et lancer le claude que la personne a installé elle-meme.
+/// `None` si ce n'est pas un dossier sain, canonique, a l'utilisateur courant, ou si c'est la maison.
+/// (relecture I5) Unix seulement : sous Windows, le cockpit est lance par systemd dans WSL et ne recoit rien (la page le dit).
+#[cfg(unix)]
+pub fn home_personne(home: &Path, maison: &Path) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    if !crate::espace::home_sain(home) {
+        return None;
+    }
+    let vrai = std::fs::canonicalize(home).ok()?;
+    let m = std::fs::metadata(&vrai).ok()?;
+    // SAFETY: getuid() ne peut pas echouer et ne touche a aucune memoire
+    if !m.is_dir() || m.uid() != unsafe { libc::getuid() } {
+        return None;
+    }
+    if std::fs::canonicalize(maison).map(|x| x == vrai).unwrap_or(false) || vrai == maison {
+        return None;
+    }
+    let s = vrai.to_str()?.to_string();
+    if s.contains('\n') || s.contains('\0') {
+        return None;
+    }
+    Some(s)
+}
+
+/// L'environnement du cockpit : l'environnement minimal (garde 3), plus le dossier de la personne s'il est sain. Le demon, Ollama et le trousseau
+/// gardent `environnement` : ils ne le recoivent jamais.
+/// Le jeton n'y est JAMAIS : les outils de l'IA tournent sous le meme compte et liraient l'environnement initial du cockpit (ps -E).
+/// Il passe par un fichier anonyme herite (fichier_du_jeton, avec_le_jeton).
+pub fn environnement_du_cockpit(d: &Dossiers, table: &Table, extra: &[(&str, String)], home: &Path) -> Vec<(String, String)> {
+    let mut e = environnement(d, table, extra);
+    if let Some(h) = home_pour_le_cockpit(home, &d.maison()) {
+        e.push(("JARVIS_HOME_PERSONNE".to_string(), h));
+    }
+    e
+}
+
+#[cfg(unix)]
+fn home_pour_le_cockpit(home: &Path, maison: &Path) -> Option<String> {
+    home_personne(home, maison)
+}
+
+/// Hors Unix : rien n'est transmis (aucun uid a verifier ; le cockpit de Windows tourne dans WSL, lance par systemd).
+#[cfg(not(unix))]
+fn home_pour_le_cockpit(_home: &Path, _maison: &Path) -> Option<String> {
+    None
+}
+
 /// Garde 1 : un port libre, jamais un port refuse. `prefere` (le port de la derniere fois) d'abord : l'adresse reste la meme,
 /// donc les reglages du navigateur (par adresse) restent aussi.
 pub fn port_libre(prefere: Option<u16>, depart: u16, exclus: &[u16]) -> Option<u16> {
@@ -252,6 +301,7 @@ impl std::fmt::Display for ErreurDemarrage {
         None => crate::trousseau::EtatTrousseau::non_prepare("aucun outil security fourni"),
     };
     let ecoute = tenir_port(port_prefere, PORT_DEPART, &[]).ok_or(ErreurDemarrage::PasDePort)?; // (0.1.3) tenu par l'appli pour toute sa vie
+    let jeton = fichier_du_jeton(d).map_err(|e| ErreurDemarrage::Lancement(format!("le fichier du jeton : {e}")))?; // (0.1.3) le jeton par un fd, jamais par l'environnement
     let port = ecoute.port;
     let po = port_libre(None, 11500, &[port]).ok_or(ErreurDemarrage::PasDePort)?;
     // `ollama serve` veut « hote:port » ; le cockpit et ses enfants Python (config.py, daemon.py, engine.py :
@@ -300,7 +350,9 @@ impl std::fmt::Display for ErreurDemarrage {
     let cockpit = Superviseur::demarrer(Config {
         programme: node,
         args: vec!["server.js".into()],
-        env: avec_les_sockets(environnement_du_cockpit(d, table, &extra), &ecoute),
+        // (page « Façonner mon IA ») le cockpit SEUL recoit le dossier de la personne ; le demon, Ollama et le trousseau, jamais.
+        // (0.1.3) puis les sockets tenues par l'appli et le NUMERO du fichier du jeton (jamais le jeton)
+        env: avec_le_jeton(avec_les_sockets(environnement_du_cockpit(d, table, &extra, &crate::home_utilisateur()), &ecoute), &jeton),
         max_relances: 5,
         fenetre: Duration::from_secs(60),
         delai_relance: Duration::from_millis(500),
@@ -309,7 +361,7 @@ impl std::fmt::Display for ErreurDemarrage {
         journal: Some(d.journaux().join("cockpit.log")),
         isole: true,
         pid_fichier: Some(d.pid().join("cockpit.pid")),
-        herite: ecoute.sockets(), // (0.1.3) les sockets de l'appli : le port n'est jamais libre, meme en pause ou pendant une relance
+        herite: ecoute.sockets().into_iter().map(crate::processus::Herite::Socket).chain([crate::processus::Herite::Fichier(jeton.clone())]).collect(), // (0.1.3) les sockets de l'appli (le port n'est jamais libre) et le fichier du jeton
     })
     .map_err(|e| ErreurDemarrage::Lancement(e.to_string()))?;
     match attendre_preuve(port, jeton_de_l_appli(), delai) { // (0.1.3) la preuve du cockpit (HMAC d'un nonce par le jeton), pas un simple code < 500
@@ -471,7 +523,7 @@ pub(crate) mod tests {
         assert!(!dictionnaire_present(d.path()), "renommer vide : la naissance n'a pas ecrit son dictionnaire");
         std::fs::write(d.path().join("filtre-identite.json"), "pas du json").unwrap();
         assert!(!dictionnaire_present(d.path()), "illisible");
-        std::fs::write(d.path().join("filtre-identite.json"), r#"{"paires":[],"renommer":[["Origine","Orion"]]}"#).unwrap();
+        std::fs::write(d.path().join("filtre-identite.json"), r#"{"paires":[],"renommer":[["Origine","Lumen"]]}"#).unwrap();
         assert!(dictionnaire_present(d.path()), "temoin : un dictionnaire ecrit par la naissance passe");
     }
 
@@ -616,6 +668,70 @@ pub(crate) mod tests {
         assert!(!vivant(pid), "le demon s'arrete avec le cockpit");
     }
 
+    // (page « Façonner mon IA ») le vrai dossier personnel, au cockpit SEUL : canonique, a l'utilisateur courant, jamais la maison
+    #[cfg(unix)]
+    #[test]
+    fn le_home_de_la_personne_est_canonique_et_a_l_utilisateur_courant_et_temoins() {
+        let s = tempfile::tempdir().unwrap();
+        let vrai = std::fs::canonicalize(s.path()).unwrap().join("personne");
+        std::fs::create_dir_all(&vrai).unwrap();
+        let lien = s.path().join("lien-vers-personne");
+        std::os::unix::fs::symlink(&vrai, &lien).unwrap();
+        let maison = vrai.join("Library/Application Support/Fitra/maison");
+        std::fs::create_dir_all(&maison).unwrap();
+        assert_eq!(home_personne(&vrai, &maison), Some(vrai.to_string_lossy().to_string()), "temoin : son propre dossier passe");
+        assert_eq!(home_personne(&lien, &maison), Some(vrai.to_string_lossy().to_string()), "un lien est rendu sous sa forme canonique");
+        assert_eq!(home_personne(Path::new("/usr"), &maison), None, "un dossier d'un autre proprietaire (root) est refuse");
+        assert_eq!(home_personne(Path::new("/"), &maison), None, "la racine n'est le dossier de personne");
+        assert_eq!(home_personne(Path::new("relatif/x"), &maison), None, "un chemin relatif est refuse");
+        assert_eq!(home_personne(&vrai.join("absent"), &maison), None, "un dossier absent est refuse");
+        assert_eq!(home_personne(&maison, &maison), None, "la maison n'est jamais le dossier de la personne");
+        let f = vrai.join("un-fichier");
+        std::fs::write(&f, "x").unwrap();
+        assert_eq!(home_personne(&f, &maison), None, "un fichier n'est pas un dossier personnel");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn l_environnement_du_cockpit_porte_le_home_de_la_personne_et_celui_des_autres_jamais() {
+        let s = tempfile::tempdir().unwrap();
+        let d = Dossiers::nouveau(&s.path().join("Fitra"));
+        let t = crate::sources::tests::table();
+        let perso = std::fs::canonicalize(s.path()).unwrap();
+        let e = environnement_du_cockpit(&d, &t, &[("COCKPIT_PORT", "4900".to_string())], &perso);
+        let get = |k: &str| e.iter().find(|(a, _)| a == k).map(|(_, b)| b.clone());
+        assert_eq!(get("JARVIS_HOME_PERSONNE"), Some(perso.to_string_lossy().to_string()));
+        assert_eq!(get("HOME").unwrap(), d.maison().to_string_lossy(), "le cockpit garde la maison pour HOME");
+        assert_eq!(get("COCKPIT_PORT").as_deref(), Some("4900"));
+        let sans = environnement_du_cockpit(&d, &t, &[], Path::new("/usr"));
+        assert!(!sans.iter().any(|(k, _)| k == "JARVIS_HOME_PERSONNE"), "temoin : un dossier refuse n'est pas transmis : {sans:?}");
+        assert!(!environnement(&d, &t, &[]).iter().any(|(k, _)| k == "JARVIS_HOME_PERSONNE"), "l'environnement commun (demon, ollama, trousseau) ne le porte jamais");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn demarrer_donne_le_home_de_la_personne_au_cockpit_et_ni_au_demon_ni_a_ollama() {
+        let _serie = UN_COCKPIT_A_LA_FOIS.lock().unwrap_or_else(|e| e.into_inner());
+        let s = tempfile::tempdir().unwrap();
+        let d = installation_factice(&s.path().join("Fitra"));
+        let l = demarrer(&d, &crate::sources::tests::table(), None, Duration::from_secs(10), None).unwrap();
+        let attendre = |f: &Path| {
+            let debut = Instant::now();
+            while debut.elapsed() < Duration::from_secs(5) && !std::fs::read_to_string(f).map(|t| t.contains("PATH=")).unwrap_or(false) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            std::fs::read_to_string(f).unwrap_or_default()
+        };
+        let attendu = home_personne(&crate::home_utilisateur(), &d.maison()).expect("le HOME du test est celui de l'utilisateur courant");
+        let cockpit = attendre(&d.maison().join("env.txt"));
+        assert!(cockpit.lines().any(|x| x == format!("JARVIS_HOME_PERSONNE={attendu}")), "le cockpit le recoit : {cockpit}");
+        for f in ["env-demon.txt", "env-ollama.txt"] {
+            let e = attendre(&d.maison().join(f));
+            assert!(!e.is_empty() && !e.contains("JARVIS_HOME_PERSONNE"), "{f} ne le recoit jamais : {e}");
+        }
+        l.arreter();
+    }
+
     #[test]
     fn sans_le_demon_de_la_memoire_rien_ne_demarre() {
         let s = tempfile::tempdir().unwrap();
@@ -683,7 +799,7 @@ pub(crate) mod tests {
         std::fs::create_dir_all(d.cockpit()).unwrap();
         std::fs::write(d.cockpit().join("server.js"), "// factice").unwrap();
         std::fs::create_dir_all(d.jarvis()).unwrap();
-        std::fs::write(d.jarvis().join("filtre-identite.json"), r#"{"renommer":[["Origine","Orion"]]}"#).unwrap();
+        std::fs::write(d.jarvis().join("filtre-identite.json"), r#"{"renommer":[["Origine","Lumen"]]}"#).unwrap();
         std::fs::write(d.jarvis().join("nom.json"), "{}").unwrap();
         std::fs::write(d.jarvis().join("profil-modules.json"), r#"{"profil": "cousin"}"#).unwrap();
         std::fs::create_dir_all(d.anamnese().join("plateforme")).unwrap();
@@ -844,52 +960,12 @@ pub(crate) mod tests {
     }
 }
 
-// ---------- Windows (ajoute en fin de fichier : le code macOS ci-dessus ne bouge pas d'une ligne) ----------
-
-/// Sous Windows, le cockpit tourne dans WSL (la distribution `Fitra`), demarre par sa tache planifiee et systemd : l'appli ne le lance
-/// pas, elle lit son port (`ports.cockpit` d'installation.json) et attend qu'il reponde (crate::windows::installateur). La porte des
-/// deux gestes (18 ans, charte) passe d'abord, comme sur Mac.
-#[cfg(windows)]
-pub fn demarrer(d: &Dossiers, _table: &Table, _port_prefere: Option<u16>, delai: Duration, _securite: Option<&crate::trousseau::Securite>) -> Result<Lance, ErreurDemarrage> {
-    if !crate::acceptation::valide(d) {
-        return Err(ErreurDemarrage::AcceptationAbsente);
-    }
-    crate::windows::installateur::demarrer(d, delai)
-}
-
-/// Sous Windows, seul le chemin de l'EXECUTABLE est lu (QueryFullProcessImageNameW) : c'est lui qui decide de la garde 4. Les
-/// arguments ne sont pas lus (rendus vides) ; `ligne_de_commande` rend donc le chemin seul.
-#[cfg(windows)]
-pub fn arguments_du_processus(pid: i32) -> Option<(String, Vec<String>)> {
-    let p = crate::windows::ouvrir_processus(u32::try_from(pid).ok()?, windows_sys::Win32::System::Threading::PROCESS_QUERY_LIMITED_INFORMATION)?;
-    crate::windows::chemin_executable(&p).map(|c| (c, vec![]))
-}
-
-/// Garde 4 sous Windows, meme contrat que sous Unix : par PID, et SEULEMENT si l'executable est sous `<dossier Fitra>\programmes\` ;
-/// l'arret est force, par la meme poignee qui a lu le chemin (crate::windows::arreter_si_a_nous).
-#[cfg(windows)]
-pub fn arreter_anciens(d: &Dossiers) -> Vec<i32> {
-    let mut arretes = vec![];
-    for nom in ["cockpit", "ollama"] {
-        let f = d.pid().join(format!("{nom}.pid"));
-        if let Ok(t) = std::fs::read_to_string(&f) {
-            if let Ok(pid) = t.trim().parse::<u32>() {
-                if crate::windows::arreter_si_a_nous(pid, &d.support) {
-                    arretes.push(pid as i32);
-                }
-            }
-        }
-        let _ = std::fs::remove_file(&f);
-    }
-    arretes
-}
-
 // ---------- Le jeton de la fenetre (0.1.3) ----------
 //
 // La boucle locale ne distingue pas les comptes du Mac : un AUTRE compte qui lisait une page du cockpit y prenait le jeton (la meta
-// `cockpit-jeton`) et commandait l'IA de la personne. Desormais l'appli tire le jeton elle-meme, le donne au cockpit par COCKPIT_JETON
-// (le cockpit ne met alors plus la meta dans ses pages) et le pose SEULE dans sa fenetre, par un script d'initialisation limite a
-// l'origine du cockpit. Sous Windows, le cockpit de WSL est lance par systemd avec SON jeton (EnvironmentFile ~/.config/fitra-jeton/cockpit.env, 0600) :
+// `cockpit-jeton`) et commandait l'IA de la personne. Desormais l'appli tire le jeton elle-meme, le donne au cockpit par un fichier anonyme herite (COCKPIT_JETON_FD :
+// jamais par l'environnement, que les outils de l'IA, sous le meme compte, liraient ; le cockpit ne met alors plus la meta dans ses pages) et le pose SEULE dans sa fenetre, par un script d'initialisation limite a
+// l'origine du cockpit. Sous Windows, le cockpit de WSL est lance par systemd avec SON jeton, en fichier ouvert (OpenFile=...:cockpit-jeton, lu par le cockpit dans son fd) :
 // le code de windows/ le lit dans WSL, demande la PREUVE (preuve_avec_nonce, plus bas) avant d'ouvrir la fenetre, et lui donne
 // script_du_jeton_pour(port, jeton, false) : 127.0.0.1 seul (hors macOS, le cockpit de l'appli ne renvoie pas vers localhost).
 
@@ -910,12 +986,33 @@ pub fn jeton_de_l_appli() -> &'static str {
     })
 }
 
-/// L'environnement du COCKPIT seul : celui de `environnement` (garde 3), plus COCKPIT_JETON. Ni le demon de la memoire ni Ollama ne le
-/// recoivent ; le cockpit le retire de son propre environnement des qu'il l'a lu (aucun enfant n'en herite).
+/// Le jeton dans un fichier ANONYME : cree en 0600 (create_new) dans le dossier de Fitra, ecrit, rouvert en lecture seule, puis DELIE aussitot. Le cockpit
+/// le lit a l'offset 0 (pread) et ferme sa copie ; l'appli garde la sienne : chaque relance du superviseur le relit.
 #[cfg(unix)]
-pub fn environnement_du_cockpit(d: &Dossiers, table: &Table, extra: &[(&str, String)]) -> Vec<(String, String)> {
-    let mut e = environnement(d, table, extra);
-    e.push(("COCKPIT_JETON".to_string(), jeton_de_l_appli().to_string()));
+pub fn fichier_du_jeton(d: &Dossiers) -> std::io::Result<std::sync::Arc<std::fs::File>> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut n = [0u8; 8];
+    if unsafe { libc::getentropy(n.as_mut_ptr() as *mut libc::c_void, n.len()) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let chemin = d.support.join(format!(".jeton-{}", n.iter().map(|b| format!("{b:02x}")).collect::<String>()));
+    let lecture = {
+        let mut w = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&chemin)?;
+        let r = (|| {
+            w.write_all(jeton_de_l_appli().as_bytes())?;
+            std::fs::File::open(&chemin)
+        })();
+        let _ = std::fs::remove_file(&chemin);
+        r?
+    };
+    Ok(std::sync::Arc::new(lecture))
+}
+
+/// L'environnement du cockpit, plus COCKPIT_JETON_FD : le NUMERO du fichier du jeton (jamais le jeton).
+#[cfg(unix)]
+pub fn avec_le_jeton(mut e: Vec<(String, String)>, jeton: &std::sync::Arc<std::fs::File>) -> Vec<(String, String)> {
+    use std::os::fd::AsRawFd;
+    e.push(("COCKPIT_JETON_FD".to_string(), jeton.as_raw_fd().to_string()));
     e
 }
 
@@ -951,6 +1048,8 @@ const SCRIPT_DU_JETON: &str = r#"(function () {
   var origines = __ORIGINES__;
   if (origines.indexOf(window.location.origin) === -1) return;
   var jeton = "__JETON__";
+  // les LECTURES d'API et les flux SSE (un EventSource ne pose pas d'en-tete) : un cookie de cette origine seulement, que le cockpit vaut comme le jeton pour un GET
+  document.cookie = "fitra-jeton=" + jeton + "; Path=/; SameSite=Strict";
   var poser = function () {
     var m = document.querySelector('meta[name="cockpit-jeton"]');
     if (!m) {
@@ -1103,10 +1202,14 @@ class H(http.server.BaseHTTPRequestHandler):
         self.send_response(200)
         n = self.headers.get('X-Fitra-Nonce')
         if n:
-            self.send_header('X-Fitra-Preuve', hmac.new(os.environ['COCKPIT_JETON'].encode(), ('fitra-preuve:%s:%s' % (os.environ['COCKPIT_PORT'], n)).encode(), hashlib.sha256).hexdigest())
+            self.send_header('X-Fitra-Preuve', hmac.new(JETON.encode(), ('fitra-preuve:%s:%s' % (os.environ['COCKPIT_PORT'], n)).encode(), hashlib.sha256).hexdigest())
         self.send_header('Content-Length', str(len(b))); self.end_headers(); self.wfile.write(b)
     def log_message(self, *a):
         pass
+# le jeton : lu dans son fd (pread a l'offset 0, comme server.js), puis le fd ferme
+fdj = int(os.environ['COCKPIT_JETON_FD'])
+JETON = os.pread(fdj, 256, 0).decode().strip()
+os.close(fdj)
 fds = os.environ.get('COCKPIT_FDS')
 if fds:
     s = http.server.HTTPServer(('127.0.0.1', 0), H, bind_and_activate=False)
@@ -1267,14 +1370,20 @@ s.serve_forever()
     }
 
     #[test]
-    fn l_environnement_du_cockpit_porte_le_jeton_et_celui_du_demon_non() {
-        let d = Dossiers::nouveau(Path::new("/tmp/Fitra"));
+    fn le_jeton_passe_par_un_fichier_anonyme_et_jamais_par_l_environnement() {
+        use std::os::fd::AsRawFd;
+        let s = tempfile::tempdir().unwrap();
+        let d = Dossiers::nouveau(s.path());
         let t = crate::sources::tests::table();
-        let c = environnement_du_cockpit(&d, &t, &[("COCKPIT_PORT", "4871".into())]);
-        let n: Vec<_> = c.iter().filter(|(k, _)| k == "COCKPIT_JETON").collect();
-        assert_eq!(n.len(), 1, "une seule fois : {c:?}");
-        assert_eq!(n[0].1, jeton_de_l_appli());
-        assert!(environnement(&d, &t, &[]).iter().all(|(k, _)| k != "COCKPIT_JETON"), "temoin : l'environnement commun (demon, Ollama) ne l'a pas");
+        let f = fichier_du_jeton(&d).unwrap();
+        let mut lu = String::new();
+        use std::io::Read as _;
+        (&*f).read_to_string(&mut lu).unwrap();
+        assert_eq!(lu, jeton_de_l_appli(), "le fichier porte le jeton");
+        assert_eq!(std::fs::read_dir(s.path()).unwrap().count(), 0, "et il est delie : rien sur le disque");
+        let e = avec_le_jeton(environnement_du_cockpit(&d, &t, &[("COCKPIT_PORT", "4871".into())], Path::new("/usr")), &f);
+        assert!(e.iter().all(|(k, v)| k != "COCKPIT_JETON" && !v.contains(jeton_de_l_appli())), "le jeton n'est nulle part dans l'environnement : {e:?}");
+        assert_eq!(e.iter().filter(|(k, _)| k == "COCKPIT_JETON_FD").map(|(_, v)| v.clone()).collect::<Vec<_>>(), vec![f.as_raw_fd().to_string()], "seulement son numero");
     }
 
     /// Le VRAI `demarrer` (installation factice : le « node » note son environnement) : le cockpit recoit COCKPIT_JETON, le meme que la
@@ -1294,11 +1403,14 @@ s.serve_forever()
             let lire = |f: &str| std::fs::read_to_string(d.maison().join(f)).unwrap();
             let (cockpit, demon, ollama) = (lire("env.txt"), lire("env-demon.txt"), lire("env-ollama.txt"));
             l.arreter();
-            let j: Vec<&str> = cockpit.lines().filter_map(|x| x.strip_prefix("COCKPIT_JETON=")).collect();
-            assert_eq!(j.len(), 1, "{cockpit}");
-            assert!(est_hexa_64(j[0]) && j[0] == jeton_de_l_appli(), "{}", j[0]);
+            // le cockpit recoit le NUMERO du fichier du jeton, jamais le jeton (son environnement initial, note par le faux « node ») ; il a pourtant prouve
+            // (demarrer exige la preuve) : il a lu le bon jeton dans le fd
+            assert!(!cockpit.contains(jeton_de_l_appli()) && !cockpit.lines().any(|x| x.starts_with("COCKPIT_JETON=")), "le jeton n'est pas dans l'environnement : {cockpit}");
+            assert!(cockpit.lines().any(|x| x.strip_prefix("COCKPIT_JETON_FD=").map(|n| n.parse::<i32>().is_ok()).unwrap_or(false)), "{cockpit}");
+            assert_eq!(l.code_http, 200, "la preuve : le faux cockpit a lu le jeton dans son fd");
             assert!(!demon.contains("COCKPIT_JETON") && !ollama.contains("COCKPIT_JETON"), "ni le demon ni Ollama : {demon}\n{ollama}");
-            vus.push(j[0].to_string());
+            assert_eq!(std::fs::read_dir(s.path()).unwrap().filter_map(|e| e.ok()).filter(|e| e.file_name().to_string_lossy().starts_with(".jeton-")).count(), 0, "aucun fichier du jeton laisse sur le disque");
+            vus.push(jeton_de_l_appli().to_string());
         }
         assert_eq!(vus[0], vus[1], "une relance reprend le meme jeton");
     }
@@ -1342,13 +1454,14 @@ const jouer = (origine, racine) => {
   const metas = [];
   let obs = null;
   const el = (tag) => ({ tag, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; }, appendChild(c) { metas.push(c); } });
+  const cookies = [];
   const document = { head: null, documentElement: racine ? el('html') : null,
     querySelector: (s) => metas.find((m) => s === 'meta[name="cockpit-jeton"]' && m.attrs.name === 'cockpit-jeton') || null,
-    createElement: el };
+    createElement: el, set cookie(v) { cookies.push(v); } };
   const ctx = { window: { location: { origin: origine } }, document, MutationObserver: function (f) { this.observe = () => { obs = f; }; this.disconnect = () => { obs = null; }; } };
   vm.runInNewContext(script, ctx);
   if (!racine && obs) { document.documentElement = el('html'); obs(); }
-  return metas.map((m) => m.attrs.content || '').join(',');
+  return metas.map((m) => m.attrs.content || '').join(',') + (cookies.length ? ' | ' + cookies.join(' ; ') : '');
 };
 const r = {};
 for (const [o, racine] of [['http://127.0.0.1:4871', true], ['http://localhost:4871', true], ['http://127.0.0.1:4871', false],
@@ -1364,10 +1477,50 @@ process.stdout.write(JSON.stringify(r));
         assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
         let r: serde_json::Value = serde_json::from_slice(&o.stdout).unwrap();
         for k in ["http://127.0.0.1:4871", "http://localhost:4871", "http://127.0.0.1:4871 sans racine"] {
-            assert_eq!(r[k], jeton, "{k} : {r}");
+            assert_eq!(r[k], format!("{jeton} | fitra-jeton={jeton}; Path=/; SameSite=Strict"), "{k} : la meta et le cookie des lectures : {r}");
         }
         for k in ["http://localhost:4872", "http://127.0.0.1:48710", "https://localhost:4871", "https://exemple.org", "null", "http://[::1]:4871"] {
             assert_eq!(r[k], "", "{k} ne recoit rien : {r}");
         }
     }
+}
+
+// ---------- Windows (ajoute en fin de fichier : le code macOS ci-dessus ne bouge pas d'une ligne) ----------
+
+/// Sous Windows, le cockpit tourne dans WSL (la distribution `Fitra`), demarre par sa tache planifiee et systemd : l'appli ne le lance
+/// pas, elle lit son port (`ports.cockpit` d'installation.json) et attend qu'il reponde (crate::windows::installateur). La porte des
+/// deux gestes (18 ans, charte) passe d'abord, comme sur Mac.
+#[cfg(windows)]
+pub fn demarrer(d: &Dossiers, _table: &Table, _port_prefere: Option<u16>, delai: Duration, _securite: Option<&crate::trousseau::Securite>) -> Result<Lance, ErreurDemarrage> {
+    if !crate::acceptation::valide(d) {
+        return Err(ErreurDemarrage::AcceptationAbsente);
+    }
+    crate::windows::installateur::demarrer(d, delai)
+}
+
+/// Sous Windows, seul le chemin de l'EXECUTABLE est lu (QueryFullProcessImageNameW) : c'est lui qui decide de la garde 4. Les
+/// arguments ne sont pas lus (rendus vides) ; `ligne_de_commande` rend donc le chemin seul.
+#[cfg(windows)]
+pub fn arguments_du_processus(pid: i32) -> Option<(String, Vec<String>)> {
+    let p = crate::windows::ouvrir_processus(u32::try_from(pid).ok()?, windows_sys::Win32::System::Threading::PROCESS_QUERY_LIMITED_INFORMATION)?;
+    crate::windows::chemin_executable(&p).map(|c| (c, vec![]))
+}
+
+/// Garde 4 sous Windows, meme contrat que sous Unix : par PID, et SEULEMENT si l'executable est sous `<dossier Fitra>\programmes\` ;
+/// l'arret est force, par la meme poignee qui a lu le chemin (crate::windows::arreter_si_a_nous).
+#[cfg(windows)]
+pub fn arreter_anciens(d: &Dossiers) -> Vec<i32> {
+    let mut arretes = vec![];
+    for nom in ["cockpit", "ollama"] {
+        let f = d.pid().join(format!("{nom}.pid"));
+        if let Ok(t) = std::fs::read_to_string(&f) {
+            if let Ok(pid) = t.trim().parse::<u32>() {
+                if crate::windows::arreter_si_a_nous(pid, &d.support) {
+                    arretes.push(pid as i32);
+                }
+            }
+        }
+        let _ = std::fs::remove_file(&f);
+    }
+    arretes
 }

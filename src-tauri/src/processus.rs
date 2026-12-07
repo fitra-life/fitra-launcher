@@ -39,7 +39,14 @@ pub struct Config {
     pub pid_fichier: Option<PathBuf>,
     /// (0.1.3) Les sockets d'ecoute que l'appli tient et que l'enfant herite, aux MEMES numeros (le cockpit : COCKPIT_FDS). Gardees ici, elles vivent autant que
     /// le superviseur : une pause ou une relance ne libere jamais le port. Vide : rien n'est herite (comme avant).
-    pub herite: Vec<Arc<std::net::TcpListener>>,
+    pub herite: Vec<Herite>,
+}
+
+/// (0.1.3) Ce que l'enfant herite : une socket d'ecoute, ou un fichier (le jeton du cockpit, dans un fichier anonyme : jamais dans l'environnement).
+#[derive(Clone)]
+pub enum Herite {
+    Socket(Arc<std::net::TcpListener>),
+    Fichier(Arc<std::fs::File>),
 }
 
 struct Etat {
@@ -400,6 +407,28 @@ mod tests {
     }
 }
 
+/// (0.1.3) L'enfant herite des sockets `sockets` (aux memes numeros) : apres le fork, FD_CLOEXEC est retire de CHACUNE (fcntl, sur ; aucune allocation).
+#[cfg(unix)]
+fn heriter(cmd: &mut Command, herites: &[Herite]) {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+    if herites.is_empty() {
+        return;
+    }
+    let fds: Vec<i32> = herites.iter().map(|h| match h { Herite::Socket(s) => s.as_raw_fd(), Herite::Fichier(f) => f.as_raw_fd() }).collect();
+    unsafe {
+        cmd.pre_exec(move || {
+            for &fd in &fds {
+                let f = libc::fcntl(fd, libc::F_GETFD);
+                if f < 0 || libc::fcntl(fd, libc::F_SETFD, f & !libc::FD_CLOEXEC) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+            }
+            Ok(())
+        });
+    }
+}
+
 // ---------- Windows (ajoute en fin de fichier : le code macOS ci-dessus ne bouge pas d'une ligne) ----------
 // Le meme superviseur ; seul l'arret change de voie : l'objet Job de l'enfant (crate::windows). Tests : crate::windows::tests (CI).
 #[cfg(windows)]
@@ -412,27 +441,5 @@ impl Superviseur {
     pub fn exterieur() -> Superviseur {
         let etat = Etat { enfant: None, pause: false, relances: VecDeque::new(), total_relances: 0, abandonne: false, prochain: None, lancements: 0 };
         Superviseur { etat: Arc::new(Mutex::new(etat)), stop: Arc::new(AtomicBool::new(true)), fil: Mutex::new(None) }
-    }
-}
-
-/// (0.1.3) L'enfant herite des sockets `sockets` (aux memes numeros) : apres le fork, FD_CLOEXEC est retire de CHACUNE (fcntl, sur ; aucune allocation).
-#[cfg(unix)]
-fn heriter(cmd: &mut Command, sockets: &[Arc<std::net::TcpListener>]) {
-    use std::os::fd::AsRawFd;
-    use std::os::unix::process::CommandExt;
-    if sockets.is_empty() {
-        return;
-    }
-    let fds: Vec<i32> = sockets.iter().map(|s| s.as_raw_fd()).collect();
-    unsafe {
-        cmd.pre_exec(move || {
-            for &fd in &fds {
-                let f = libc::fcntl(fd, libc::F_GETFD);
-                if f < 0 || libc::fcntl(fd, libc::F_SETFD, f & !libc::FD_CLOEXEC) < 0 {
-                    return Err(std::io::Error::last_os_error());
-                }
-            }
-            Ok(())
-        });
     }
 }

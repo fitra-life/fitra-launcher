@@ -1,6 +1,6 @@
 [package]
 name = "fitra-logiciel"
-version = "0.1.5"
+version = "0.1.6"
 edition = "2021"
 description = "Preuve 1 du lot 2 : l'enveloppe Tauri de Fitra (Mac arm64, non signee)"
 

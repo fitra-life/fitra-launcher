@@ -280,7 +280,7 @@ pub fn fin_deja_connue_en_reprise(p: &Progression) -> Option<&Sortie> {
 // ---------- un lecteur JSON minimal (aucune dependance), qui ne panique jamais ----------
 
 #[derive(Debug, Clone, PartialEq)]
-enum Valeur {
+pub(crate) enum Valeur {
     Nul,
     Booleen(bool),
     Nombre(f64),
@@ -289,7 +289,7 @@ enum Valeur {
     Objet(Vec<(String, Valeur)>),
 }
 
-fn champ<'a>(o: &'a [(String, Valeur)], nom: &str) -> Option<&'a Valeur> {
+pub(crate) fn champ<'a>(o: &'a [(String, Valeur)], nom: &str) -> Option<&'a Valeur> {
     o.iter().rev().find(|(k, _)| k == nom).map(|(_, v)| v)
 }
 
@@ -308,7 +308,7 @@ fn entier(v: &Valeur) -> Option<i64> {
 }
 
 /// Tout le texte doit etre UNE valeur JSON (des espaces autour, rien d'autre) ; sinon `None`.
-fn json(t: &str) -> Option<Valeur> {
+pub(crate) fn json(t: &str) -> Option<Valeur> {
     let mut l = Lecteur { c: t.chars().collect(), i: 0 };
     let v = l.valeur(0)?;
     l.espaces();

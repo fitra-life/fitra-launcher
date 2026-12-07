@@ -218,7 +218,7 @@ async fn examen_lancer() -> Result<serde_json::Value, String> {
     let script = racine().join("vendor/examen.js");
     let node = trouver_node();
     let e = tauri::async_runtime::spawn_blocking(move || examen::lancer(&node, &script)).await.map_err(|e| e.to_string())??;
-    // FITRA_ESSAI_DISQUE_GO : pour l'essai graphique seulement (une machine d'essai qui a peu de place libre) ; jamais fixe dans l'appli
+    // FITRA_ESSAI_DISQUE_GO : pour l'essai graphique seulement (ce Mac a moins de 15 Go libres) ; jamais fixe dans l'appli
     let disque = essai::var("FITRA_ESSAI_DISQUE_GO").and_then(|v| v.parse::<f64>().ok()).or_else(|| examen::disque_libre_go(&plus_proche_existant(&support_par_defaut()).to_string_lossy()));
     let v = examen::verdict(&e, disque);
     Ok(serde_json::json!({"examen": e, "disque_libre_go": disque, "verdict": v, "duree_ms": debut.elapsed().as_millis() as u64}))
@@ -232,6 +232,16 @@ pub const PAGE_TELECHARGEMENT: &str = "https://fitra.life/";
 /// La langue de la personne pour les phrases de la mise a jour : celle de son acceptation, sinon fr.
 fn langue_maj(appli: &Appli) -> String {
     acceptation::lire(&Dossiers::nouveau(&appli.support)).map(|a| a.langue).filter(|l| maj_auto::LANGUES.contains(&l.as_str())).unwrap_or_else(|| "fr".into())
+}
+/// Le libelle du menu « Chercher les mises a jour automatiquement », dans la langue de la personne (la meme que la fenetre de la mise a jour).
+fn libelle_maj_auto(appli: &Appli) -> String {
+    maj_auto::texte("auto", &langue_maj(appli), "", "")
+}
+/// Apres une acceptation (la langue vient d'etre choisie), le menu suit tout de suite, sans attendre le prochain lancement.
+fn rafraichir_libelle_maj_auto(appli: &Appli) {
+    if let Some(c) = MENU_MAJ_AUTO.get() {
+        let _ = c.set_text(libelle_maj_auto(appli));
+    }
 }
 fn maintenant_s() -> u64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
@@ -457,9 +467,17 @@ pub fn reponse_en_cours(port: u16, jeton: Option<&str>) -> Option<bool> {
     serde_json::from_slice::<serde_json::Value>(&tout[sep + 4..]).ok()?.get("en_cours")?.as_bool()
 }
 
-/// Le jeton de la fenetre du cockpit, s'il existe. La branche jeton-fenetre (69afaf9) le tire dans l'appli (cockpit::jeton_de_l_appli) :
-/// a sa fusion, cette fonction le rend. Aujourd'hui (mac-0.1.5) le cockpit n'a pas de jeton fixe : `None`, et la lecture passe sans lui.
-#[cfg(unix)] fn jeton_de_la_fenetre() -> Option<&'static str> {
+/// Le jeton de la fenetre du cockpit : celui que l'appli tire pour sa vie et passe au cockpit par COCKPIT_JETON_FD (cockpit::jeton_de_l_appli).
+/// Le cockpit de l'appli a donc TOUJOURS un jeton fixe, et il ferme les lectures /api/ sans lui (server.js, jetonLecture) : sans ce jeton,
+/// la lecture du calme serait refusee (403), le cockpit compterait comme muet, et la pose ne se ferait jamais (I3 de la relecture de Dounia).
+#[cfg(unix)]
+fn jeton_de_la_fenetre() -> Option<&'static str> {
+    Some(cockpit::jeton_de_l_appli())
+}
+
+/// Hors Unix : la mise a jour du Mac ne tourne pas (Windows a la sienne, et son jeton vient de windows::jeton).
+#[cfg(not(unix))]
+fn jeton_de_la_fenetre() -> Option<&'static str> {
     None
 }
 
@@ -703,7 +721,11 @@ fn accepter_premier_lancement(appli: State<'_, Arc<Appli>>, majeur: bool, charte
     // le texte accepte est celui que le Rust a lu et verifie (charte_lire), dans CETTE langue ; sinon : refus (CharteNonLue)
     let vue = appli.charte_vue.lock().unwrap().clone().filter(|(l, _)| *l == langue).map(|(_, s)| s);
     let decl = acceptation::Declaration { majeur, charte, langue: &langue, via: "fenetre", version_acceptee: None, sha256_vu: vue.as_deref() };
-    acceptation::enregistrer(&d, &home_utilisateur(), &decl).map_err(|e| e.message())
+    let r = acceptation::enregistrer(&d, &home_utilisateur(), &decl).map_err(|e| e.message());
+    if r.is_ok() {
+        rafraichir_libelle_maj_auto(&appli);
+    }
+    r
 }
 
 /// Lit la charte de cette langue sur fitra.life et la verifie (charte.rs) : le texte pour l'ecran, ou la raison du refus
@@ -1251,7 +1273,8 @@ pub fn run() {
             let exam = MenuItem::with_id(app, "examen", "Examen de la machine…", true, None::<&str>)?;
             let micro = MenuItem::with_id(app, "micro", "Test du micro…", true, None::<&str>)?;
             let majm = MenuItem::with_id(app, "maj", "Chercher une mise à jour…", true, None::<&str>)?;
-            let maj_auto_c = CheckMenuItem::with_id(app, "maj_auto", "Chercher les mises à jour automatiquement", true, maj_auto::lire(&dossier_maj()).auto, None::<&str>)?;
+            let appli_menu = app.state::<Arc<Appli>>().inner().clone();
+            let maj_auto_c = CheckMenuItem::with_id(app, "maj_auto", libelle_maj_auto(&appli_menu), true, maj_auto::lire(&dossier_maj()).auto, None::<&str>)?;
             let maj_inst = MenuItem::with_id(app, "maj_installer", "Installer la mise à jour…", false, None::<&str>)?;
             let _ = MENU_MAJ_AUTO.set(maj_auto_c.clone());
             let _ = MENU_MAJ_INSTALLER.set(maj_inst.clone());
@@ -1567,6 +1590,36 @@ mod tests {
         assert_eq!(appels.get(), 0, "une version deja prete n'est pas recherchee a nouveau");
     }
 
+    // ---------- le menu de la maj-auto dans la langue de la personne
+
+    /// Le menu « Chercher les mises a jour automatiquement » suit la langue de la personne : celle de son acceptation, comme la fenetre
+    /// de la mise a jour ; le francais sans acceptation.
+    #[test]
+    fn le_menu_de_la_maj_auto_suit_la_langue_de_la_personne_et_temoin() {
+        let sans = tempfile::tempdir().unwrap();
+        assert_eq!(libelle_maj_auto(&Appli::nouveau(sans.path().join("Fitra"))), "Chercher les mises à jour automatiquement", "temoin : sans acceptation, le francais");
+        for (langue, texte) in [("en", "Check for updates automatically"), ("ar", "البحث عن التحديثات تلقائيًا"), ("fr", "Chercher les mises à jour automatiquement")] {
+            let home = tempfile::tempdir().unwrap();
+            let support = home.path().join("Library/Application Support/Fitra");
+            let v = acceptation::version_charte();
+            let decl = acceptation::Declaration { majeur: true, charte: true, langue, via: "ligne-de-commande", version_acceptee: Some(&v), sha256_vu: None };
+            acceptation::enregistrer(&Dossiers::nouveau(&support), home.path(), &decl).unwrap();
+            let appli = Appli::nouveau(support);
+            assert_eq!(langue_maj(&appli), langue, "la langue de la fenetre de la mise a jour");
+            assert_eq!(libelle_maj_auto(&appli), texte, "le menu en {langue}");
+            assert_eq!(texte, maj_auto::texte("auto", langue, "", ""), "le texte de maj_auto.rs (cle « auto »)");
+        }
+    }
+
+    /// Le menu est construit avec libelle_maj_auto, jamais avec un libelle ecrit en dur.
+    #[test]
+    fn le_menu_de_la_maj_auto_n_a_pas_de_libelle_ecrit_en_dur() {
+        let source = include_str!("lib.rs");
+        assert!(!source.contains(&format!("\"maj_auto\", \"{}", "Chercher")), "un libelle francais en dur dans le menu");
+        assert!(source.contains(&format!("\"maj_auto\", {}(&appli_menu)", "libelle_maj_auto")), "le menu passe par libelle_maj_auto");
+        assert!(source.contains(&format!("let _ = c.set_text({}(appli));", "libelle_maj_auto")), "le libelle suit une acceptation faite pendant la vie de l'appli");
+    }
+
     // ---------- I3 : la lecture du cockpit porte le jeton de la fenetre
 
     /// Un faux cockpit a jeton fixe : 403 sans le bon X-Jeton, sinon `{"en_cours": <occupe>}`. Rend le port.
@@ -1603,6 +1656,42 @@ mod tests {
         assert_eq!(reponse_en_cours(p, None), None, "temoin : sans jeton, un cockpit a jeton fixe refuse (403) : muet, donc occupe");
         let q = faux_cockpit("abc123", false);
         assert_eq!(reponse_en_cours(q, Some("abc123")), Some(false));
+    }
+
+    /// (0.1.6, fusion de jeton-fenetre et de maj-auto) Le VRAI chemin de la pose : `signaux` lit le cockpit lance (ici le faux cockpit a jeton fixe,
+    /// sur le port d'un `Lance`) avec le jeton de l'appli, puis `pose::calme` decide. Le cockpit de l'appli a toujours ce jeton (COCKPIT_JETON_FD).
+    #[cfg(unix)]
+    #[test]
+    fn la_pose_lit_le_cockpit_a_jeton_fixe_avec_le_jeton_de_l_appli_et_temoins() {
+        let j = cockpit::jeton_de_l_appli();
+        assert_eq!(jeton_de_la_fenetre(), Some(j), "le jeton de la lecture est celui que l'appli donne au cockpit");
+        let lire = |port: u16| {
+            let appli = appli_d_essai();
+            let sup = processus::Superviseur::demarrer(processus::Config {
+                programme: PathBuf::from("/bin/sleep"),
+                args: vec!["60".into()],
+                env: vec![],
+                max_relances: 0,
+                fenetre: Duration::from_secs(60),
+                delai_relance: Duration::from_millis(500),
+                gardes: Default::default(),
+                cwd: None,
+                journal: None,
+                isole: true,
+                pid_fichier: None,
+                herite: vec![],
+            })
+            .unwrap();
+            let l = Arc::new(cockpit::Lance { cockpit: sup, ollama: None, demon: None, port, port_ollama: None, code_http: 200, trousseau: trousseau::EtatTrousseau::non_prepare("essai") });
+            *appli.lance.lock().unwrap() = Some(l.clone());
+            let sg = signaux(&appli);
+            l.arreter();
+            (sg.cockpit_lance, sg.reponse_en_cours, pose::calme(&sg))
+        };
+        assert_eq!(lire(faux_cockpit(j, false)), (true, Some(false), Ok(())), "cockpit calme, lu avec le jeton de l'appli : la pose peut se faire");
+        assert_eq!(lire(faux_cockpit(j, true)), (true, Some(true), Err(pose::Occupation::Reponse)), "une reponse en cours : on attend");
+        let autre: &'static str = Box::leak("f".repeat(64).into_boxed_str());
+        assert_eq!(lire(faux_cockpit(autre, false)), (true, None, Err(pose::Occupation::CockpitMuet)), "temoin : un cockpit a un AUTRE jeton refuse la lecture (403) : muet, donc pas de pose");
     }
 
     /// L'equipe, l'identifiant et le paquet attendus par la mise a jour : ceux de Fitra ; les variables d'essai n'existent pas dans la Release.
@@ -1659,52 +1748,10 @@ mod tests {
     }
 }
 
-// ---------- Windows (ajoute en fin de fichier : le code macOS ci-dessus ne bouge pas d'une ligne) ----------
-
-/// La moitie Windows : les appels au systeme (objets Job, poignees de processus, taches planifiees) et la logique pure (testee sur
-/// le Mac par `rustc --test`). Compilee seulement pour Windows.
-#[cfg(windows)]
-pub mod windows;
-
-/// Sous Windows, le C de Microsoft ne connait que SIGINT (Ctrl+C), SIGBREAK (Ctrl+Pause) et SIGTERM (que le systeme n'envoie jamais) :
-/// la ligne de commande `--cockpit` s'arrete proprement sur les deux premiers.
-#[cfg(windows)]
-fn armer_signaux() {
-    const SIGBREAK: libc::c_int = 21;
-    unsafe {
-        for s in [libc::SIGTERM, libc::SIGINT, SIGBREAK] {
-            libc::signal(s, signal_recu as extern "C" fn(libc::c_int) as libc::sighandler_t);
-        }
-    }
-}
-
-/// Sous Windows, les fichiers de l'appli (sources.json, vendor/, faux-cockpit/) sont a cote de l'executable.
-#[cfg(windows)]
-fn racine() -> PathBuf {
-    if let Some(r) = essai::var("FITRA_RACINE") {
-        return PathBuf::from(r);
-    }
-    std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())).unwrap_or_default()
-}
-
-/// Sous Windows : `%LOCALAPPDATA%\Fitra`, le dossier du script d'installation. Jamais un dossier relatif : rien d'absolu donne un chemin
-/// vide, et les gardes refusent alors d'agir.
-#[cfg(windows)]
-pub fn support_par_defaut() -> PathBuf {
-    if let Some(s) = essai::var("FITRA_SUPPORT") {
-        return PathBuf::from(s);
-    }
-    PathBuf::from(windows::logique::dossier_fitra(std::env::var("LOCALAPPDATA").ok().as_deref(), std::env::var("USERPROFILE").ok().as_deref()))
-}
-
-/// Sous Windows, le dossier personnel est `%USERPROFILE%` (HOME n'y existe pas d'ordinaire).
-#[cfg(windows)]
-pub fn home_utilisateur() -> PathBuf {
-    PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default())
-}
+/// (0.1.3) La fenetre du cockpit recoit le jeton de l'appli par un script d'initialisation (cockpit::script_du_jeton : seulement
 
 /// (0.1.3) La fenetre du cockpit recoit le jeton de l'appli par un script d'initialisation (cockpit::script_du_jeton : seulement
-/// sur l'origine du cockpit, http://127.0.0.1:<port> et http://localhost:<port>) : le cockpit, lance avec COCKPIT_JETON, ne le met plus
+/// sur l'origine du cockpit, http://127.0.0.1:<port> et http://localhost:<port>) : le cockpit, qui recoit le jeton par COCKPIT_JETON_FD, ne le met plus
 /// dans ses pages, et un autre compte du Mac qui les lit n'y trouve rien.
 #[cfg(unix)]
 fn fenetre_du_cockpit<'a, R: tauri::Runtime, M: Manager<R>>(b: WebviewWindowBuilder<'a, R, M>, url: &str) -> WebviewWindowBuilder<'a, R, M> {
@@ -1720,23 +1767,10 @@ fn script_de_la_fenetre(url: &str) -> Option<String> {
     url_cockpit_permise(url).ok().and_then(|port| cockpit::script_du_jeton(port, cockpit::jeton_de_l_appli()))
 }
 
-/// Sous Windows, le cockpit de WSL est lance par systemd avec son propre jeton, lu dans la distribution par windows::jeton ; la preuve
-/// (cockpit::preuve_avec_nonce, un nonce neuf) est exigee en tete de ouvrir_cockpit (windows::jeton::fenetre_permise), puis la fenetre
-/// recoit cockpit::script_du_jeton_pour(port, jeton, false) : http://127.0.0.1:<port> seulement.
-#[cfg(windows)]
-fn fenetre_du_cockpit<'a, R: tauri::Runtime, M: Manager<R>>(b: WebviewWindowBuilder<'a, R, M>, url: &str) -> WebviewWindowBuilder<'a, R, M> {
-    match windows::jeton::script_de_la_fenetre(url) { Ok(s) => b.initialization_script(s), Err(_) => b }
-}
-
 /// (0.1.3) Avant toute ouverture (ou retour) de la fenetre : le cockpit de cette adresse prouve qu'il a le jeton (cockpit::preuve_du_cockpit).
 #[cfg(unix)]
 fn cockpit_prouve(url: &str) -> bool {
     url_cockpit_permise(url).map(|p| cockpit::preuve_du_cockpit(p, cockpit::jeton_de_l_appli(), Duration::from_millis(1500))).unwrap_or(false)
-}
-/// Sous Windows : la preuve est demandee par le code de windows/ (cockpit::preuve_avec_nonce, avec le jeton lu dans WSL) avant d'appeler ouvrir_cockpit.
-#[cfg(windows)]
-fn cockpit_prouve(_url: &str) -> bool {
-    true
 }
 
 /// La fenetre deja ouverte, mise a l'abri pendant une pause : elle revient a l'adresse du cockpit (127.0.0.1 ou localhost, ou elle etait).
@@ -1771,10 +1805,6 @@ fn rendre_apres_preuve(app: &AppHandle, port: u16) {
         }
     });
 }
-#[cfg(windows)]
-fn mettre_a_l_abri(_app: &AppHandle) {}
-#[cfg(windows)]
-fn rendre_apres_preuve(_app: &AppHandle, _port: u16) {}
 
 #[cfg(all(test, unix))]
 mod tests_jeton_fenetre {
@@ -1832,6 +1862,69 @@ mod tests_jeton_fenetre {
         }
     }
 }
+
+// ---------- Windows (ajoute en fin de fichier : le code macOS ci-dessus ne bouge pas d'une ligne) ----------
+
+/// La moitie Windows : les appels au systeme (objets Job, poignees de processus, taches planifiees) et la logique pure (testee sur
+/// le Mac par `rustc --test`). Compilee seulement pour Windows.
+#[cfg(windows)]
+pub mod windows;
+
+/// Sous Windows, le C de Microsoft ne connait que SIGINT (Ctrl+C), SIGBREAK (Ctrl+Pause) et SIGTERM (que le systeme n'envoie jamais) :
+/// la ligne de commande `--cockpit` s'arrete proprement sur les deux premiers.
+#[cfg(windows)]
+fn armer_signaux() {
+    const SIGBREAK: libc::c_int = 21;
+    unsafe {
+        for s in [libc::SIGTERM, libc::SIGINT, SIGBREAK] {
+            libc::signal(s, signal_recu as extern "C" fn(libc::c_int) as libc::sighandler_t);
+        }
+    }
+}
+
+/// Sous Windows, les fichiers de l'appli (sources.json, vendor/, faux-cockpit/) sont a cote de l'executable.
+#[cfg(windows)]
+fn racine() -> PathBuf {
+    if let Some(r) = essai::var("FITRA_RACINE") {
+        return PathBuf::from(r);
+    }
+    std::env::current_exe().ok().and_then(|e| e.parent().map(|p| p.to_path_buf())).unwrap_or_default()
+}
+
+/// Sous Windows : `%LOCALAPPDATA%\Fitra`, le dossier du script d'installation. Jamais un dossier relatif : rien d'absolu donne un chemin
+/// vide, et les gardes refusent alors d'agir.
+#[cfg(windows)]
+pub fn support_par_defaut() -> PathBuf {
+    if let Some(s) = essai::var("FITRA_SUPPORT") {
+        return PathBuf::from(s);
+    }
+    PathBuf::from(windows::logique::dossier_fitra(std::env::var("LOCALAPPDATA").ok().as_deref(), std::env::var("USERPROFILE").ok().as_deref()))
+}
+
+/// Sous Windows, le dossier personnel est `%USERPROFILE%` (HOME n'y existe pas d'ordinaire).
+#[cfg(windows)]
+pub fn home_utilisateur() -> PathBuf {
+    PathBuf::from(std::env::var("USERPROFILE").unwrap_or_default())
+}
+
+/// Sous Windows, le cockpit de WSL est lance par systemd avec son propre jeton, lu dans la distribution par windows::jeton ; la preuve
+/// (cockpit::preuve_avec_nonce, un nonce neuf) est exigee en tete de ouvrir_cockpit (windows::jeton::fenetre_permise), puis la fenetre
+/// recoit cockpit::script_du_jeton_pour(port, jeton, false) : http://127.0.0.1:<port> seulement.
+#[cfg(windows)]
+fn fenetre_du_cockpit<'a, R: tauri::Runtime, M: Manager<R>>(b: WebviewWindowBuilder<'a, R, M>, url: &str) -> WebviewWindowBuilder<'a, R, M> {
+    match windows::jeton::script_de_la_fenetre(url) { Ok(s) => b.initialization_script(s), Err(_) => b }
+}
+
+/// Sous Windows : la preuve est demandee par le code de windows/ (cockpit::preuve_avec_nonce, avec le jeton lu dans WSL) avant d'appeler ouvrir_cockpit.
+#[cfg(windows)]
+fn cockpit_prouve(_url: &str) -> bool {
+    true
+}
+
+#[cfg(windows)]
+fn mettre_a_l_abri(_app: &AppHandle) {}
+#[cfg(windows)]
+fn rendre_apres_preuve(_app: &AppHandle, _port: u16) {}
 
 // ---------- Windows : les jumelles de la mise a jour automatique (src/windows/maj.rs ; la partie commune ci-dessus ne bouge pas) ----------
 

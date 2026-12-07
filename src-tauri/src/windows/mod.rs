@@ -20,6 +20,8 @@ pub mod jeton;
 pub mod logique;
 pub mod maj;
 pub mod maj_logique;
+pub mod faconner;
+pub mod faconner_logique;
 pub mod relais;
 
 use std::os::windows::io::AsRawHandle;
