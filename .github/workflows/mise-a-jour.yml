@@ -554,7 +554,8 @@ jobs:
           # a command with a time limit: its output in a file, only this process waited for (never its descendants), stopped when late
           function Bounded([string]$exe, [string[]]$a, [int]$seconds, [string]$stdin = '') {
             $o = Join-Path $env:RUNNER_TEMP ('bounded-' + [guid]::NewGuid().ToString('N') + '.txt')
-            $line = ($a | ForEach-Object { '"' + $_ + '"' }) -join ' '
+            # quotes only where needed: wsl.exe does not know its own options in quotes ("-d" went to bash as a command, seen on the runner)
+            $line = ($a | ForEach-Object { if ($_ -eq '' -or $_ -match '[\s"]') { '"' + ($_ -replace '"', '\"') + '"' } else { $_ } }) -join ' '
             if ($stdin) { $p = Start-Process -FilePath $exe -ArgumentList $line -PassThru -NoNewWindow -RedirectStandardInput $stdin -RedirectStandardOutput $o -RedirectStandardError ($o + '.err') }
             else { $p = Start-Process -FilePath $exe -ArgumentList $line -PassThru -NoNewWindow -RedirectStandardOutput $o -RedirectStandardError ($o + '.err') }
             $null = $p.Handle
