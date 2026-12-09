@@ -22,8 +22,13 @@ model2vec b0214f148eceae739f916209e78cfe15712c4b810c8bc9d44b6c2d1d1616aab6 https
 apache c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4 https://raw.githubusercontent.com/huggingface/tokenizers/v0.23.3/LICENSE
 typeshed 295f8538c94ae5c3043301cf7cff1c852dab6a786a8ddee471e061b40d5ecabe https://raw.githubusercontent.com/python/typeshed/cff4430b143fd62070efdf06adb753ef364f1c5a/LICENSE
 gcc-exception 9d6b43ce4d8de0c878bf16b54d8e7a10d9bd42b75178153e3af6a815bdc90f74 https://raw.githubusercontent.com/gcc-mirror/gcc/releases/gcc-8.5.0/COPYING.RUNTIME
-gpl3 3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986 https://www.gnu.org/licenses/gpl-3.0.txt
+gpl3 8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903 https://raw.githubusercontent.com/gcc-mirror/gcc/releases/gcc-8.5.0/COPYING3
+onednn dd12452e1ae11e3282271aa5895d8175296b83e936a027209f9399d26a407d0f https://raw.githubusercontent.com/uxlfoundation/oneDNN/v3.1.1/LICENSE
+onednn-tiers 9117585dfc6b5cd0fafc063312f28a86ec82eb97bf68316dcefcaaa7fc11428e https://raw.githubusercontent.com/uxlfoundation/oneDNN/v3.1.1/THIRD-PARTY-PROGRAMS
+mkl-roue b81b08dfd64901a398bd1a751783e9a4de53d9e2ba2e019438dab9e3f8c7e1ea https://files.pythonhosted.org/packages/a6/43/7c107c3b05da5590797d34a48666b235b05265398feb48984a14dd1b458b/mkl_include-2025.3.1-py2.py3-none-manylinux_2_28_x86_64.whl
 EOF
+  python3 -I -c 'import sys, zipfile; open(sys.argv[2], "wb").write(zipfile.ZipFile(sys.argv[1]).read("mkl_include-2025.3.1.dist-info/LICENSE.txt"))' "$T/avis/mkl-roue" "$T/avis/mkl"
+  [ "$(sha256sum "$T/avis/mkl" | cut -d' ' -f1)" = 7721633d0ddff43fae25ebfd405f8166a0ce730cbcec44f2f3ad9d5eb8ac9a6f ] || die "avis mkl : la licence lue dans la roue n'a pas la somme attendue"
   {
     echo "Fitra pour Windows : les dependances (venvs Python et node_modules). Avis et licences des composants d'autres auteurs qui ne"
     echo "sont pas deja dans leur dossier (chaque paquet Python garde les siens dans son *.dist-info ; node_modules/three, sa LICENSE)."
@@ -31,13 +36,16 @@ EOF
     echo
     echo "1. FFmpeg $(sed -n 's/^PyAV .* sur FFmpeg \([0-9.]*\),.*/\1/p' "$A/sources/SOURCES.txt") (jarvis/.venv, av.libs/), sous la GNU Lesser General Public License 2.1 ou plus recente, construite"
     echo "   sans aucune option GPL ni bibliotheque externe ; PyAV (av), BSD-3-Clause. Fabrication et sources : sources-tierces/SOURCES.txt."
-    echo "2. Le runtime de GCC dans numpy.libs, scipy.libs et ctranslate2.libs : libgfortran et libgomp (GPL 3 ou plus recente, avec la"
-    echo "   GCC Runtime Library Exception 3.1), libquadmath (LGPL 2.1 ou plus recente)."
+    echo "2. Le runtime de GCC dans numpy.libs, scipy.libs et ctranslate2.libs (GCC d'AlmaLinux 8 et de CentOS 7) : libgfortran et libgomp"
+    echo "   (GPL 3 ou plus recente, avec la GCC Runtime Library Exception 3.1), libquadmath (LGPL 2.1 ou plus recente)."
     echo "3. libiconv, liee statiquement dans lxml (jarvis/.venv) : LGPL 2.1 ou plus recente."
     echo "4. ctranslate2 (MIT) et model2vec (MIT) : leurs textes ci-dessous."
     echo "5. tokenizers, flatbuffers (Apache License 2.0) et types-certifi (typeshed, Apache License 2.0) : les textes ci-dessous."
+    echo "6. ctranslate2 (libctranslate2) contient, lies statiquement, Intel oneMKL 2025.3 (Copyright Intel Corporation, Intel Simplified"
+    echo "   Software License) et oneDNN 3.1.1 (Apache License 2.0, avec ses programmes tiers) : les textes ci-dessous."
     for t in "ctranslate2:ctranslate2 (MIT)" "model2vec:model2vec (MIT)" "typeshed:types-certifi (typeshed)" "apache:Apache License 2.0 (tokenizers, flatbuffers)" \
-             "gcc-exception:GCC Runtime Library Exception 3.1" "gpl3:GNU General Public License 3"; do
+             "gcc-exception:GCC Runtime Library Exception 3.1" "gpl3:GNU General Public License 3" "mkl:Intel oneMKL (Intel Simplified Software License)" \
+           "onednn:oneDNN (Apache License 2.0)" "onednn-tiers:oneDNN : programmes tiers"; do
       echo; echo "==================== ${t#*:} ===================="; echo; cat "$T/avis/${t%%:*}"
     done
     echo; echo "==================== GNU Lesser General Public License 2.1 (FFmpeg, libquadmath, libiconv) ===================="; echo
@@ -160,7 +168,7 @@ with wave.open(wav, "wb") as w:
     w.writeframes(b"".join(struct.pack("<hh", v, v) for v in (int(8000 * math.sin(2 * math.pi * 440 * i / 44100)) for i in range(44100))))
 r = AudioResampler(format="s16", layout="mono", rate=16000)
 n = 0
-with av.open(wav, mode="r", metadata_errors="ignore") as c:
+with av.open(wav, mode="r") as c:
     for trame in c.decode(audio=0):
         for t in r.resample(trame):
             n += t.samples

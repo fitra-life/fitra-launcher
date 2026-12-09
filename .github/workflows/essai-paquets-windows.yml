@@ -55,7 +55,7 @@ jobs:
           cat sortie/sources/SOURCES.txt
           bash windows/linux/fabriquer-av-lgpl.sh --avis sortie "https://fitra.life/telechargements/sources-tierces/deps-windows-essai/" AVIS-TIERS.txt
           for t in 'ctranslate2 (MIT)' 'model2vec (MIT)' 'types-certifi (typeshed)' 'Apache License 2.0' 'GCC Runtime Library Exception 3.1' \
-                   'GNU General Public License 3' 'GNU Lesser General Public License 2.1' 'PyAV (BSD-3-Clause)'; do
+                   'GNU General Public License 3' 'GNU Lesser General Public License 2.1' 'PyAV (BSD-3-Clause)' 'Intel oneMKL' 'oneDNN (Apache License 2.0)'; do
             grep -q "==== $t" AVIS-TIERS.txt || { echo "::error::AVIS-TIERS.txt has no section $t"; exit 1; }
           done
           grep -q '^1\. FFmpeg 9\.0\.2 ' AVIS-TIERS.txt
