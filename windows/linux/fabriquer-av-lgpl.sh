@@ -1,5 +1,6 @@
 #!/bin/bash
 set -euo pipefail
+MOI="$(cd "$(dirname "$0")" && pwd)/$(basename "$0")"
 die() { echo "ARRET : $*" >&2; exit 1; }
 garde_sans_gpl() {
   local trouve
@@ -179,7 +180,7 @@ print(f"garde PyAV : LGPL 2.1+ (avcodec, avformat, avfilter), {len(decodeurs.spl
 PY
 ! grep -r -l -a -e "$W" "$W/essai" >/dev/null 2>&1 || die "un chemin de la machine qui fabrique est dans la roue"
 
-cp "$0" "$S/sources/fabriquer-av-lgpl.sh"
+cp "$MOI" "$S/sources/fabriquer-av-lgpl.sh"
 {
   echo "PyAV $AV_V construit sur FFmpeg $FFMPEG_V, LGPL 2.1 ou plus recente (ni GPL, ni version 3, ni nonfree ; aucune bibliotheque externe)."
   echo "Roue : $(basename "$ROUE")  sha256 $(sha256sum "$ROUE" | cut -d' ' -f1)"
