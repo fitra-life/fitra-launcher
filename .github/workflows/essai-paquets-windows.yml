@@ -1,0 +1,74 @@
+# A free trial of the PyAV wheel that the Linux packages of Fitra for Windows (WSL2, Ubuntu 24.04, x86_64) carry: built from the PyAV
+# sdist on an FFmpeg under the LGPL 2.1 only (windows/linux/fabriquer-av-lgpl.sh), then checked: no GPL code (no x264, no x265, no GPL
+# build of FFmpeg), the licence FFmpeg declares, every component asked for, a real audio decode, the list of sources and AVIS-TIERS.txt.
+# A witness proves the guard can see GPL code: the PyPI wheel of the same PyAV (FFmpeg linked to x264 and x265) must be refused.
+# It runs only on pushes to the branch essai-paquets-windows. What it never has: a secret, a signing key, a write permission, a release.
+# Its artifact (the wheel, the sources, the logs) is kept three days.
+name: Trial of the LGPL PyAV wheel (Linux packages for Windows)
+
+on:
+  push:
+    branches: [essai-paquets-windows]
+
+permissions:
+  contents: read
+
+jobs:
+  av-lgpl:
+    name: PyAV on an LGPL-only FFmpeg, built and checked on ubuntu-24.04
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: The Python of the table (windows/sources.json), from its origin, its sha256 and size checked
+        run: |
+          set -euo pipefail
+          read -r url somme taille strip < <(python3 -c 'import json; p=[x for x in json.load(open("windows/sources.json"))["paquets"] if x["id"]=="python"][0]; print(p["origine"], p["sha256"], p["taille"], p.get("strip", 0))')
+          curl -fsSL --proto '=https' --proto-redir '=https' --retry 3 -o python.tar.gz "$url"
+          [ "$(sha256sum python.tar.gz | cut -d' ' -f1)" = "$somme" ] && [ "$(stat -c %s python.tar.gz)" = "$taille" ]
+          mkdir py && tar -xzf python.tar.gz -C py --strip-components "$strip"
+          py/bin/python3 --version
+      - name: Build the wheel (FFmpeg LGPL 2.1, PyAV from its sdist, auditwheel), with its guard and its real decode
+        run: |
+          set -o pipefail
+          bash windows/linux/fabriquer-av-lgpl.sh "$PWD/py/bin/python3" sortie 2>&1 | tee fabrication.log
+      - name: The guard on the wheel alone, then the witness (the PyPI wheel with x264 and x265 must be refused)
+        run: |
+          set -euo pipefail
+          bash windows/linux/fabriquer-av-lgpl.sh --garde sortie "the LGPL wheel"
+          printf 'av==19.0.2 --hash=sha256:9c1da7aad0fa6c13b4a5c1e7985be0d13f8526a96284573acaf3d55ead6d3fe8\n' > temoin.txt
+          py/bin/python3 -m pip download --disable-pip-version-check --no-input --quiet --no-deps --require-hashes --only-binary=:all: --dest temoin-roue -r temoin.txt
+          mkdir temoin && (cd temoin && unzip -q ../temoin-roue/av-19.0.2-*.whl)
+          if bash windows/linux/fabriquer-av-lgpl.sh --garde temoin "the PyPI wheel" 2> temoin.log; then
+            echo "::error::the guard let the PyPI wheel (x264, x265) through"; exit 1
+          fi
+          grep -q 'ARRET' temoin.log && cat temoin.log
+      - name: The sources and AVIS-TIERS.txt
+        run: |
+          set -euo pipefail
+          for f in sortie/sources/ffmpeg-9.0.2.tar.xz sortie/sources/av-19.0.2.tar.gz sortie/sources/fabriquer-av-lgpl.sh sortie/sources/SOURCES.txt \
+                   sortie/LICENCES/FFmpeg-COPYING.LGPLv2.1 sortie/LICENCES/PyAV-LICENSE.txt; do
+            [ -s "$f" ] || { echo "::error::$f is missing"; exit 1; }
+          done
+          cat sortie/sources/SOURCES.txt
+          bash windows/linux/fabriquer-av-lgpl.sh --avis sortie "https://fitra.life/telechargements/sources-tierces/deps-windows-essai/" AVIS-TIERS.txt
+          for t in 'ctranslate2 (MIT)' 'model2vec (MIT)' 'types-certifi (typeshed)' 'Apache License 2.0' 'GCC Runtime Library Exception 3.1' \
+                   'GNU General Public License 3' 'GNU Lesser General Public License 2.1' 'PyAV (BSD-3-Clause)'; do
+            grep -q "==== $t" AVIS-TIERS.txt || { echo "::error::AVIS-TIERS.txt has no section $t"; exit 1; }
+          done
+          grep -q '^1\. FFmpeg 9\.0\.2 ' AVIS-TIERS.txt
+          wc -c AVIS-TIERS.txt
+      - name: Keep the wheel, the sources and the logs (three days)
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: essai-av-lgpl
+          path: |
+            sortie
+            fabrication.log
+            AVIS-TIERS.txt
+            temoin.log
+          if-no-files-found: ignore
+          retention-days: 3
